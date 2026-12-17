@@ -770,15 +770,13 @@ fn paint_day_strip(
     }
 }
 
-/// Bold, in the day colour while the sun is up there and the text
-/// colour while it is down.
+/// Bold, in the day colour while the sun is up there, and otherwise in
+/// the text colour. A city at night and a fixed offset, which has no
+/// daylight, share the text colour.
 fn local_time_style(entry: &TimezoneEntry, local: &DateTime<Tz>, tc: &ThemeColors) -> Style {
     let colour = match entry.coordinates {
         Some(place) if is_daytime_at_coordinates(place, local) => tc.good,
-        Some(_) => tc.fg,
-        // A fixed offset has no daylight, so neither the day nor the
-        // night colour would be true of it.
-        None => tc.fg,
+        _ => tc.fg,
     };
     Style::default().fg(colour).add_modifier(Modifier::BOLD)
 }
