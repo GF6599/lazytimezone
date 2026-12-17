@@ -13,6 +13,13 @@ allow = [
     "Zlib",
 ]
 
+[advisories]
+# Both advisories say the crate is unmaintained, and neither names a flaw.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, and a move to jiff replaces the time core" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz is unmaintained, and a move to jiff replaces the time core" },
+]
+
 [bans]
 # A warning and not a denial: clap_derive has moved to syn 3, and every other
 # derive macro in the graph still uses syn 2. Make it "deny" when the graph
