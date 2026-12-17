@@ -1641,9 +1641,10 @@ mod tests {
 
     /// Every letter and digit on screen in a colour other than muted.
     ///
-    /// Given: each theme, and each screen at a wide and a narrow size: the
-    /// empty wall, a wall with cities by day and by night, help, search
-    /// with no query and with no match, and the map.
+    /// Given: each theme, and each screen at a wide size, a narrow size and
+    /// a size too short for the art clock: the empty wall, a wall with
+    /// cities by day and by night, help, search with no query and with no
+    /// match, and the map.
     /// When: each screen renders.
     /// Then: no letter or digit is drawn in the theme's muted colour.
     ///
@@ -1687,7 +1688,7 @@ mod tests {
         loop {
             let muted = theme.colors().muted;
             for (screen, make) in screens {
-                for (width, height) in [(160, 46), (50, 16)] {
+                for (width, height) in [(160, 46), (50, 16), (50, 12)] {
                     // Given:
                     let mut app = make();
                     app.theme = theme;
