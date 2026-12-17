@@ -170,7 +170,7 @@ fn draw_help_popup(frame: &mut Frame, app: &mut App, area: Rect, tc: &ThemeColor
         syntax_row("asia +9", "two terms (AND)", tc),
         Line::from(Span::styled(
             "  Tip: offsets reflect each city's CURRENT local time (DST-adjusted).",
-            Style::default().fg(tc.muted).add_modifier(Modifier::ITALIC),
+            Style::default().fg(tc.fg).add_modifier(Modifier::ITALIC),
         )),
     ]);
 
@@ -199,7 +199,7 @@ fn draw_help_popup(frame: &mut Frame, app: &mut App, area: Rect, tc: &ThemeColor
         .border_style(Style::default().fg(tc.accent))
         .title(" Help ")
         .title_style(Style::default().fg(tc.title).add_modifier(Modifier::BOLD))
-        .title_bottom(Line::from(Span::styled(footer, Style::default().fg(tc.muted))).centered());
+        .title_bottom(Line::from(Span::styled(footer, Style::default().fg(tc.fg))).centered());
 
     let paragraph = Paragraph::new(lines)
         .block(block)
@@ -208,7 +208,7 @@ fn draw_help_popup(frame: &mut Frame, app: &mut App, area: Rect, tc: &ThemeColor
     frame.render_widget(paragraph, popup);
 }
 
-/// Two-column help row: key on the left (fixed-width, bold), description on the right (muted).
+/// Two-column help row: key on the left (fixed-width, bold), description on the right (text colour).
 fn help_row(key: &'static str, desc: &'static str, tc: &ThemeColors) -> Line<'static> {
     Line::from(vec![
         Span::raw("  "),
@@ -217,18 +217,18 @@ fn help_row(key: &'static str, desc: &'static str, tc: &ThemeColors) -> Line<'st
             Style::default().fg(tc.good).add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
-        Span::styled(desc, Style::default().fg(tc.muted)),
+        Span::styled(desc, Style::default().fg(tc.fg)),
     ])
 }
 
 /// Two-column search-syntax row: query example on the left (fixed-width,
-/// accent-coloured to read as "code"), description on the right (muted).
+/// accent-coloured to read as "code"), description on the right (text colour).
 fn syntax_row(example: &'static str, desc: &'static str, tc: &ThemeColors) -> Line<'static> {
     Line::from(vec![
         Span::raw("  "),
         Span::styled(format!("{:<16}", example), Style::default().fg(tc.info)),
         Span::raw("  "),
-        Span::styled(desc, Style::default().fg(tc.muted)),
+        Span::styled(desc, Style::default().fg(tc.fg)),
     ])
 }
 
@@ -262,7 +262,7 @@ fn draw_title_bar(frame: &mut Frame, app: &App, area: Rect, tc: &ThemeColors) {
     .style(Style::default().bg(tc.bg).fg(tc.fg));
     frame.render_widget(title, chunks[0]);
 
-    let theme = Paragraph::new(Span::styled(theme_text, Style::default().fg(tc.muted)))
+    let theme = Paragraph::new(Span::styled(theme_text, Style::default().fg(tc.fg)))
         .alignment(ratatui::layout::Alignment::Right)
         .style(Style::default().bg(tc.bg));
     frame.render_widget(theme, chunks[1]);
@@ -406,7 +406,7 @@ fn draw_hero_clock(
                     .fg(clock_color)
                     .add_modifier(Modifier::BOLD),
             )),
-            Line::from(Span::styled(meta, Style::default().fg(tc.muted))),
+            Line::from(Span::styled(meta, Style::default().fg(tc.fg))),
         ];
         let p = Paragraph::new(lines)
             .alignment(Alignment::Center)
@@ -466,12 +466,9 @@ fn draw_hero_clock(
     );
     art.render(clock_area, frame.buffer_mut());
 
-    let meta_line = Paragraph::new(Line::from(Span::styled(
-        meta,
-        Style::default().fg(tc.muted),
-    )))
-    .alignment(Alignment::Center)
-    .style(Style::default().bg(tc.bg));
+    let meta_line = Paragraph::new(Line::from(Span::styled(meta, Style::default().fg(tc.fg))))
+        .alignment(Alignment::Center)
+        .style(Style::default().bg(tc.bg));
     frame.render_widget(meta_line, chunks[3]);
 }
 
@@ -522,7 +519,7 @@ fn draw_wall(
         };
         let hint = Paragraph::new(Span::styled(
             "press / to add a city",
-            Style::default().fg(tc.muted),
+            Style::default().fg(tc.fg),
         ))
         .alignment(Alignment::Center)
         .style(Style::default().bg(tc.bg));
@@ -645,28 +642,29 @@ fn draw_favorite_panel(
     } else {
         format_diff(offset_secs, hero_offset)
     };
+    let offset_style = Style::default().fg(tc.info).add_modifier(Modifier::BOLD);
     let mut body = vec![
         Line::from(Span::styled(
             local.format("%H:%M:%S").to_string(),
             time_style,
         )),
         Line::from(vec![
-            Span::styled(diff, Style::default().fg(tc.info)),
+            Span::styled(diff, offset_style),
             Span::styled(
                 local.format(" \u{00b7} %a %d %b").to_string(),
-                Style::default().fg(tc.muted),
+                Style::default().fg(tc.fg),
             ),
         ]),
     ];
     body.push(Line::from(vec![
-        Span::styled(format_utc_offset(offset_secs), Style::default().fg(tc.info)),
+        Span::styled(format_utc_offset(offset_secs), offset_style),
         Span::styled(
             if entry.is_fixed_offset() {
                 " \u{00b7} Fixed offset".to_string()
             } else {
                 format!(" \u{00b7} {}", entry.tz.name())
             },
-            Style::default().fg(tc.muted),
+            Style::default().fg(tc.fg),
         ),
     ]));
     if let Some(place) = entry.coordinates {
@@ -772,12 +770,12 @@ fn paint_day_strip(
     }
 }
 
-/// Bold, in the day colour while the sun is up there and the muted
+/// Bold, in the day colour while the sun is up there and the text
 /// colour while it is down.
 fn local_time_style(entry: &TimezoneEntry, local: &DateTime<Tz>, tc: &ThemeColors) -> Style {
     let colour = match entry.coordinates {
         Some(place) if is_daytime_at_coordinates(place, local) => tc.good,
-        Some(_) => tc.muted,
+        Some(_) => tc.fg,
         // A fixed offset has no daylight, so neither the day nor the
         // night colour would be true of it.
         None => tc.fg,
@@ -1265,7 +1263,7 @@ fn draw_picker(
         .title_bottom(
             Line::from(Span::styled(
                 format!(" {} matches ", app.filtered_view.len()),
-                Style::default().fg(tc.muted),
+                Style::default().fg(tc.fg),
             ))
             .right_aligned(),
         )
@@ -1286,7 +1284,7 @@ fn draw_picker(
             Span::styled("> ", Style::default().fg(tc.accent)),
             Span::styled(
                 "city \u{00b7} state \u{00b7} +5:30",
-                Style::default().fg(tc.muted),
+                Style::default().fg(tc.subtle),
             ),
         ])
     } else {
@@ -1313,7 +1311,7 @@ fn draw_picker(
             "no matches \u{00b7} try: city \u{00b7} +5:30 \u{00b7} asia"
         };
         frame.render_widget(
-            Paragraph::new(Span::styled(hint, Style::default().fg(tc.muted))),
+            Paragraph::new(Span::styled(hint, Style::default().fg(tc.fg))),
             list_area,
         );
         return;
@@ -1399,7 +1397,7 @@ fn picker_row<'a>(
         Span::styled(label, label_style),
         Span::styled(close, Style::default().fg(tc.star)),
         Span::raw(" ".repeat(pad)),
-        Span::styled(format!(" {time}"), Style::default().fg(tc.muted)),
+        Span::styled(format!(" {time}"), Style::default().fg(tc.fg)),
     ])
 }
 
@@ -1425,7 +1423,7 @@ fn draw_status_bar(frame: &mut Frame, app: &App, area: Rect, tc: &ThemeColors) {
             " Enter:add  Esc:close  Ctrl-u:clear  hint: city \u{00b7} +5:30 \u{00b7} asia"
         }
     };
-    let hint_span = Span::styled(hints, Style::default().fg(tc.muted));
+    let hint_span = Span::styled(hints, Style::default().fg(tc.fg));
 
     let mut spans = vec![mode_span, hint_span];
 
@@ -1497,7 +1495,7 @@ fn format_diff(offset_secs: i32, selected_offset_secs: i32) -> Cow<'static, str>
     }
 }
 
-/// One muted line naming the panel's sun window, with the polar cases
+/// One line naming the panel's sun window, with the polar cases
 /// spelled out instead of the degenerate clock times they produce.
 fn sun_line(place: Coordinates, local: &DateTime<Tz>, tc: &ThemeColors) -> Line<'static> {
     let (sunrise, sunset) = sun_times(place, local);
@@ -1512,7 +1510,7 @@ fn sun_line(place: Coordinates, local: &DateTime<Tz>, tc: &ThemeColors) -> Line<
             format_sun_time(sunset.rem_euclid(24.0))
         ))
     };
-    Line::from(Span::styled(text, Style::default().fg(tc.muted)))
+    Line::from(Span::styled(text, Style::default().fg(tc.fg)))
 }
 
 /// Formats fractional hours of local clock time as `HH:MM`.
@@ -1552,10 +1550,11 @@ mod tests {
 
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use ratatui::buffer::Buffer;
+    use ratatui::buffer::{Buffer, Cell};
 
     use super::*;
     use crate::config;
+    use crate::theme::Theme;
 
     fn render_buffer(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
         render_buffer_at(app, width, height, Utc::now())
@@ -1638,6 +1637,124 @@ mod tests {
 
     fn test_app() -> App {
         App::with_config(config::Config::default())
+    }
+
+    /// Every letter and digit on screen in a colour other than muted.
+    ///
+    /// Given: each theme, and each screen at a wide and a narrow size: the
+    /// empty wall, a wall with cities by day and by night, help, search
+    /// with no query and with no match, and the map.
+    /// When: each screen renders.
+    /// Then: no letter or digit is drawn in the theme's muted colour.
+    ///
+    /// Why it matters: muted is the quiet tier for art such as the stars,
+    /// the dim colon and the night hours. On a see-through terminal a word
+    /// in muted is hard to read, so every word takes a brighter slot.
+    #[test]
+    fn no_letter_or_digit_is_drawn_in_the_muted_colour() {
+        type Screen = (&'static str, fn() -> App);
+        let now = DateTime::parse_from_rfc3339("2026-12-17T10:57:44Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let screens: [Screen; 6] = [
+            ("empty wall", test_app),
+            ("wall", || wall_app(&["tokyo", "london", "new york"])),
+            ("help", || {
+                let mut app = wall_app(&["tokyo", "london"]);
+                app.toggle_help();
+                app
+            }),
+            ("search", || {
+                let mut app = wall_app(&["tokyo"]);
+                app.enter_search();
+                app
+            }),
+            ("search with no match", || {
+                let mut app = wall_app(&["tokyo"]);
+                app.enter_search();
+                for c in "zzqx".chars() {
+                    app.search_input(c);
+                }
+                app
+            }),
+            ("map", || {
+                let mut app = wall_app(&["tokyo", "london"]);
+                app.toggle_map();
+                app
+            }),
+        ];
+        let mut theme = Theme::Default;
+        loop {
+            let muted = theme.colors().muted;
+            for (screen, make) in screens {
+                for (width, height) in [(160, 46), (50, 16)] {
+                    // Given:
+                    let mut app = make();
+                    app.theme = theme;
+
+                    // When:
+                    let buffer = render_buffer_at(&mut app, width, height, now);
+
+                    // Then:
+                    let words_in_muted: String = buffer
+                        .content()
+                        .iter()
+                        .filter(|cell| {
+                            cell.fg == muted && cell.symbol().chars().any(char::is_alphanumeric)
+                        })
+                        .map(Cell::symbol)
+                        .collect();
+                    assert!(
+                        words_in_muted.is_empty(),
+                        "{theme:?} {screen} at {width}x{height} draws {words_in_muted:?} in muted"
+                    );
+                }
+            }
+            theme = theme.next();
+            if theme == Theme::Default {
+                break;
+            }
+        }
+    }
+
+    /// A panel's offsets bold, so they stand out from the words beside them.
+    ///
+    /// Given: a wall with Tokyo, then London, which becomes the main clock.
+    /// When: the wall renders.
+    /// Then: the panel's "+9h" and "UTC+9" are bold.
+    ///
+    /// Why it matters: the date and the zone name share the text colour
+    /// with the offsets, so weight is what keeps the offsets the main
+    /// values of their lines.
+    #[test]
+    fn a_panel_draws_its_offsets_in_bold() {
+        // Given:
+        let mut app = wall_app(&["tokyo", "london"]);
+        let now = DateTime::parse_from_rfc3339("2026-12-17T10:57:44Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        // When:
+        let buffer = render_buffer_at(&mut app, 160, 46, now);
+
+        // Then:
+        for offset in ["+9h \u{b7}", "UTC+9 \u{b7}"] {
+            let found = (0..buffer.area.height).find_map(|y| {
+                let row: Vec<&Cell> = (0..buffer.area.width).map(|x| &buffer[(x, y)]).collect();
+                let text: String = row.iter().map(|cell| cell.symbol()).collect();
+                let start = text.find(offset)?;
+                let column = text[..start].chars().count();
+                let value = offset.trim_end_matches(" \u{b7}").chars().count();
+                Some(row[column..column + value].to_vec())
+            });
+            let cells = found.unwrap_or_else(|| panic!("no {offset:?} on screen"));
+            assert!(
+                cells
+                    .iter()
+                    .all(|cell| cell.modifier.contains(Modifier::BOLD)),
+                "{offset:?} is not bold"
+            );
+        }
     }
 
     #[test]
@@ -3230,7 +3347,7 @@ mod tests {
         for (earlier, later) in before.iter().zip(&after) {
             // Column 0 is the wall's margin, outside the sky.
             let sky: Vec<char> = earlier.chars().skip(1).collect();
-            let mut moved = sky.clone();
+            let mut moved = sky;
             moved.rotate_right(1);
             let later: Vec<char> = later.chars().skip(1).collect();
             assert_eq!(later, moved, "not a one-cell drift");
