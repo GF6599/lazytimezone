@@ -770,15 +770,13 @@ fn paint_day_strip(
     }
 }
 
-/// Bold, in the day colour while the sun is up there and the text
-/// colour while it is down.
+/// Bold, in the day colour while the sun is up there, and otherwise in
+/// the text colour. A city at night and a fixed offset, which has no
+/// daylight, share the text colour.
 fn local_time_style(entry: &TimezoneEntry, local: &DateTime<Tz>, tc: &ThemeColors) -> Style {
     let colour = match entry.coordinates {
         Some(place) if is_daytime_at_coordinates(place, local) => tc.good,
-        Some(_) => tc.fg,
-        // A fixed offset has no daylight, so neither the day nor the
-        // night colour would be true of it.
-        None => tc.fg,
+        _ => tc.fg,
     };
     Style::default().fg(colour).add_modifier(Modifier::BOLD)
 }
@@ -1641,9 +1639,10 @@ mod tests {
 
     /// Every letter and digit on screen in a colour other than muted.
     ///
-    /// Given: each theme, and each screen at a wide and a narrow size: the
-    /// empty wall, a wall with cities by day and by night, help, search
-    /// with no query and with no match, and the map.
+    /// Given: each theme, and each screen at a wide size, a narrow size and
+    /// a size too short for the art clock: the empty wall, a wall with
+    /// cities by day and by night, help, search with no query and with no
+    /// match, and the map.
     /// When: each screen renders.
     /// Then: no letter or digit is drawn in the theme's muted colour.
     ///
@@ -1687,7 +1686,7 @@ mod tests {
         loop {
             let muted = theme.colors().muted;
             for (screen, make) in screens {
-                for (width, height) in [(160, 46), (50, 16)] {
+                for (width, height) in [(160, 46), (50, 16), (50, 12)] {
                     // Given:
                     let mut app = make();
                     app.theme = theme;
