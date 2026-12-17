@@ -3230,7 +3230,7 @@ mod tests {
         for (earlier, later) in before.iter().zip(&after) {
             // Column 0 is the wall's margin, outside the sky.
             let sky: Vec<char> = earlier.chars().skip(1).collect();
-            let mut moved = sky.clone();
+            let mut moved = sky;
             moved.rotate_right(1);
             let later: Vec<char> = later.chars().skip(1).collect();
             assert_eq!(later, moved, "not a one-cell drift");
