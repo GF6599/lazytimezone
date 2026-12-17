@@ -642,13 +642,14 @@ fn draw_favorite_panel(
     } else {
         format_diff(offset_secs, hero_offset)
     };
+    let offset_style = Style::default().fg(tc.info).add_modifier(Modifier::BOLD);
     let mut body = vec![
         Line::from(Span::styled(
             local.format("%H:%M:%S").to_string(),
             time_style,
         )),
         Line::from(vec![
-            Span::styled(diff, Style::default().fg(tc.info)),
+            Span::styled(diff, offset_style),
             Span::styled(
                 local.format(" \u{00b7} %a %d %b").to_string(),
                 Style::default().fg(tc.fg),
@@ -656,7 +657,7 @@ fn draw_favorite_panel(
         ]),
     ];
     body.push(Line::from(vec![
-        Span::styled(format_utc_offset(offset_secs), Style::default().fg(tc.info)),
+        Span::styled(format_utc_offset(offset_secs), offset_style),
         Span::styled(
             if entry.is_fixed_offset() {
                 " \u{00b7} Fixed offset".to_string()
@@ -1713,6 +1714,46 @@ mod tests {
             if theme == Theme::Default {
                 break;
             }
+        }
+    }
+
+    /// A panel's offsets bold, so they stand out from the words beside them.
+    ///
+    /// Given: a wall with Tokyo, then London, which becomes the main clock.
+    /// When: the wall renders.
+    /// Then: the panel's "+9h" and "UTC+9" are bold.
+    ///
+    /// Why it matters: the date and the zone name share the text colour
+    /// with the offsets, so weight is what keeps the offsets the main
+    /// values of their lines.
+    #[test]
+    fn a_panel_draws_its_offsets_in_bold() {
+        // Given:
+        let mut app = wall_app(&["tokyo", "london"]);
+        let now = DateTime::parse_from_rfc3339("2026-12-17T10:57:44Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        // When:
+        let buffer = render_buffer_at(&mut app, 160, 46, now);
+
+        // Then:
+        for offset in ["+9h \u{b7}", "UTC+9 \u{b7}"] {
+            let found = (0..buffer.area.height).find_map(|y| {
+                let row: Vec<&Cell> = (0..buffer.area.width).map(|x| &buffer[(x, y)]).collect();
+                let text: String = row.iter().map(|cell| cell.symbol()).collect();
+                let start = text.find(offset)?;
+                let column = text[..start].chars().count();
+                let value = offset.trim_end_matches(" \u{b7}").chars().count();
+                Some(row[column..column + value].to_vec())
+            });
+            let cells = found.unwrap_or_else(|| panic!("no {offset:?} on screen"));
+            assert!(
+                cells
+                    .iter()
+                    .all(|cell| cell.modifier.contains(Modifier::BOLD)),
+                "{offset:?} is not bold"
+            );
         }
     }
 
