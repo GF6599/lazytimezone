@@ -17,11 +17,9 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use chrono::offset::Offset;
-use chrono::{DateTime, Datelike, Timelike};
-use chrono_tz::Tz;
+use jiff::ZonedDateTime;
 
-use crate::zone::Zone;
+use crate::zone::{Zone, seconds_since_midnight};
 
 const CITIES_TSV: &str = include_str!("../data/cities.tsv");
 const ZONE_NAMES_TSV: &str = include_str!("../data/zone_names.tsv");
@@ -286,12 +284,12 @@ pub(crate) fn region_of(tz: Zone) -> &'static str {
 ///
 /// Inputs:
 /// - `latitude_deg`: positive = north, negative = south
-/// - `day_of_year`: 1..=366 (e.g. from `chrono::Datelike::ordinal`)
+/// - `day_of_year`: 1..=366 (e.g. from `ZonedDateTime::day_of_year`)
 ///
 /// Polar regions:
 /// - Polar day → returns `(0.0, 24.0)` (sun never sets)
 /// - Polar night → returns `(12.0, 12.0)` (the sun never rises, an empty window)
-pub(crate) fn sun_window(latitude_deg: f64, day_of_year: u32) -> (f64, f64) {
+pub(crate) fn sun_window(latitude_deg: f64, day_of_year: i16) -> (f64, f64) {
     use std::f64::consts::PI;
 
     let lat = latitude_deg.to_radians();
@@ -299,7 +297,7 @@ pub(crate) fn sun_window(latitude_deg: f64, day_of_year: u32) -> (f64, f64) {
     // The 365.0 denominator ignores leap years, introducing a ~1-day phase
     // error that's negligible for a binary day/night decision.
     let declination =
-        (-23.44_f64).to_radians() * (2.0 * PI / 365.0 * (day_of_year as f64 + 10.0)).cos();
+        (-23.44_f64).to_radians() * (2.0 * PI / 365.0 * (f64::from(day_of_year) + 10.0)).cos();
 
     // Hour angle of sunrise/sunset, with the sun's centre 0.833° below
     // the horizon: refraction lifts its image by about 0.567°, and its
@@ -322,15 +320,15 @@ pub(crate) fn sun_window(latitude_deg: f64, day_of_year: u32) -> (f64, f64) {
 /// minutes for each degree west, less the equation of time, plus the
 /// zone's UTC offset on that date. It can fall past 24, as on
 /// Kiritimati at 36.5.
-fn solar_noon(longitude: f64, local: &DateTime<Tz>) -> f64 {
-    let offset_hours = f64::from(local.offset().fix().local_minus_utc()) / 3600.0;
-    12.0 - longitude / 15.0 - equation_of_time_minutes(local.ordinal()) / 60.0 + offset_hours
+fn solar_noon(longitude: f64, local: &ZonedDateTime) -> f64 {
+    let offset_hours = f64::from(local.offset().seconds()) / 3600.0;
+    12.0 - longitude / 15.0 - equation_of_time_minutes(local.day_of_year()) / 60.0 + offset_hours
 }
 
 /// How far the sun runs ahead of a uniform clock, in minutes, from
 /// about −14 in February to about +16 in November. The usual
 /// three-term approximation, good to within a minute.
-fn equation_of_time_minutes(day_of_year: u32) -> f64 {
+fn equation_of_time_minutes(day_of_year: i16) -> f64 {
     let b = (360.0 / 365.0 * (f64::from(day_of_year) - 81.0)).to_radians();
     9.87 * (2.0 * b).sin() - 7.53 * b.cos() - 1.5 * b.sin()
 }
@@ -338,15 +336,15 @@ fn equation_of_time_minutes(day_of_year: u32) -> f64 {
 /// Returns `(sunrise, sunset)` at `place` on `local`'s date, in hours
 /// of `local`'s clock. Either can fall below 0 or past 24 when the
 /// place's solar noon sits far from 12:00 on its clock.
-pub(crate) fn sun_times(place: Coordinates, local: &DateTime<Tz>) -> (f64, f64) {
-    let (sunrise, sunset) = sun_window(place.latitude, local.ordinal());
+pub(crate) fn sun_times(place: Coordinates, local: &ZonedDateTime) -> (f64, f64) {
+    let (sunrise, sunset) = sun_window(place.latitude, local.day_of_year());
     let shift = solar_noon(place.longitude, local) - 12.0;
     (sunrise + shift, sunset + shift)
 }
 
 /// Returns true when `local` falls inside the daytime window at
 /// `place`. A fixed offset has no place, so it takes 6:00 to 18:00.
-pub fn is_daytime_at(place: Option<Coordinates>, local: &DateTime<Tz>) -> bool {
+pub fn is_daytime_at(place: Option<Coordinates>, local: &ZonedDateTime) -> bool {
     match place {
         Some(place) => is_daytime_at_coordinates(place, local),
         None => (6..18).contains(&local.hour()),
@@ -355,7 +353,7 @@ pub fn is_daytime_at(place: Option<Coordinates>, local: &DateTime<Tz>) -> bool {
 
 /// Half the length of the day at `latitude` on day `ordinal` of the
 /// year, in hours.
-fn half_day(latitude: f64, ordinal: u32) -> f64 {
+fn half_day(latitude: f64, ordinal: i16) -> f64 {
     let (sunrise, sunset) = sun_window(latitude, ordinal);
     (sunset - sunrise) / 2.0
 }
@@ -369,8 +367,8 @@ fn from_noon(hour: f64, solar_noon: f64) -> f64 {
 }
 
 /// `local` as hours after midnight on its own clock.
-fn clock_hours(local: &DateTime<Tz>) -> f64 {
-    f64::from(local.num_seconds_from_midnight()) / 3600.0
+fn clock_hours(local: &ZonedDateTime) -> f64 {
+    f64::from(seconds_since_midnight(local)) / 3600.0
 }
 
 /// The hours to the nearer edge of a day of `half_day` hours either side
@@ -386,8 +384,8 @@ fn margin(half_day: f64, from_noon: f64) -> f64 {
     }
 }
 
-pub fn is_daytime_at_coordinates(place: Coordinates, local: &DateTime<Tz>) -> bool {
-    let half_day = half_day(place.latitude, local.ordinal());
+pub fn is_daytime_at_coordinates(place: Coordinates, local: &ZonedDateTime) -> bool {
+    let half_day = half_day(place.latitude, local.day_of_year());
     let from_noon = from_noon(clock_hours(local), solar_noon(place.longitude, local));
     -half_day <= from_noon && from_noon < half_day
 }
@@ -395,9 +393,9 @@ pub fn is_daytime_at_coordinates(place: Coordinates, local: &DateTime<Tz>) -> bo
 /// The hours from `local` to the nearer sunrise or sunset at `place`:
 /// above 0 inside the day and below 0 inside the night. A polar day gives
 /// positive infinity, and a polar night negative infinity.
-pub(crate) fn daylight_margin(place: Coordinates, local: &DateTime<Tz>) -> f64 {
+pub(crate) fn daylight_margin(place: Coordinates, local: &ZonedDateTime) -> f64 {
     margin(
-        half_day(place.latitude, local.ordinal()),
+        half_day(place.latitude, local.day_of_year()),
         from_noon(clock_hours(local), solar_noon(place.longitude, local)),
     )
 }
@@ -410,7 +408,7 @@ pub(crate) fn daylight_margin(place: Coordinates, local: &DateTime<Tz>) -> f64 {
 pub(crate) fn daylight_margins(
     latitudes: &[f64],
     longitudes: &[f64],
-    local: &DateTime<Tz>,
+    local: &ZonedDateTime,
 ) -> Vec<f64> {
     let hour = clock_hours(local);
     let from_noons: Vec<f64> = longitudes
@@ -420,7 +418,7 @@ pub(crate) fn daylight_margins(
     latitudes
         .iter()
         .flat_map(|&latitude| {
-            let half_day = half_day(latitude, local.ordinal());
+            let half_day = half_day(latitude, local.day_of_year());
             from_noons
                 .iter()
                 .map(move |&from_noon| margin(half_day, from_noon))
@@ -454,7 +452,6 @@ mod tests {
 
     use super::*;
     use crate::zone::testing::zone;
-    use chrono::offset::Offset;
 
     fn approx(a: f64, b: f64, tol: f64) -> bool {
         (a - b).abs() < tol
@@ -811,7 +808,7 @@ mod tests {
     #[test]
     fn a_fixed_offset_row_reports_the_offset_its_name_claims() {
         // Given:
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         for &(name, _) in FIXED_OFFSETS {
             let entry = all_timezones()
                 .iter()
@@ -824,7 +821,7 @@ mod tests {
             };
 
             // When:
-            let actual = entry.tz.at(&now).offset().fix().local_minus_utc();
+            let actual = entry.tz.at(&now).offset().seconds();
 
             // Then:
             assert_eq!(

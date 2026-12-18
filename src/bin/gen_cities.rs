@@ -20,7 +20,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::path::PathBuf;
 
-use chrono_tz::Tz;
+use jiff::tz::TimeZone;
+
+/// Whether the app can load the zone: its database holds the zone under
+/// this exact name, the rule `Zone::get` applies.
+fn is_known_zone(name: &str) -> bool {
+    TimeZone::get(name).is_ok_and(|tz| tz.iana_name() == Some(name))
+}
 
 /// GeoNames feature code for the seat of a first-order administrative
 /// division, such as a territory capital.
@@ -196,8 +202,9 @@ fn parse_city_line(
         .parse()
         .map_err(|e| format!("bad population {:?}: {e}", cols[14]))?;
     let tz = cols[17].trim();
-    tz.parse::<Tz>()
-        .map_err(|_| format!("unknown IANA timezone {tz:?}"))?;
+    if !is_known_zone(tz) {
+        return Err(format!("unknown IANA timezone {tz:?}"));
+    }
     Ok(CityRow {
         name: name.to_string(),
         ascii: if ascii == name || ascii.is_empty() {
@@ -282,8 +289,9 @@ fn zone_table_rows(
         if covered.contains(tz) {
             continue;
         }
-        tz.parse::<Tz>()
-            .map_err(|_| format!("zone.tab: unknown IANA timezone {tz:?}"))?;
+        if !is_known_zone(tz) {
+            return Err(format!("zone.tab: unknown IANA timezone {tz:?}"));
+        }
         let country = countries
             .get(*cc)
             .ok_or_else(|| format!("zone.tab: unknown country code {cc:?}"))?;

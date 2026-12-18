@@ -46,9 +46,7 @@ use crate::timezone::{
     SupplementalSearchTerm, TimezoneEntry, city_search_aliases, country_search_aliases,
     format_utc_offset, region_of, zone_search_terms,
 };
-use chrono::DateTime;
-use chrono::Utc;
-use chrono::offset::Offset;
+use jiff::Timestamp;
 
 /// Minimum query length required for a contains-style (substring) match.
 ///
@@ -108,7 +106,7 @@ impl SearchIndex {
         query_text: &str,
         entries: &[TimezoneEntry],
         base_indices: &[usize],
-        now: &DateTime<Utc>,
+        now: &Timestamp,
         favorite_positions: &HashMap<usize, usize>,
     ) -> Option<Vec<(usize, &'static str, u32)>> {
         let query = SearchQuery::new(query_text);
@@ -125,7 +123,7 @@ impl SearchIndex {
             .copied()
             .filter_map(|i| {
                 let entry = &entries[i];
-                let offset_secs = entry.tz.at(now).offset().fix().local_minus_utc();
+                let offset_secs = entry.tz.at(now).offset().seconds();
                 let offset_terms = offset_cache
                     .entry(offset_secs)
                     .or_insert_with(|| offset_search_terms(offset_secs));
@@ -826,20 +824,18 @@ mod tests {
         favorites: &HashMap<usize, usize>,
     ) -> Option<Vec<(usize, &'static str, u32)>> {
         let base: Vec<usize> = (0..entries.len()).collect();
-        let now = Utc::now();
+        let now = Timestamp::now();
         index.search(query, entries, &base, &now, favorites)
     }
 
     /// Mid-January, when no zone in either hemisphere is changing its
     /// offset, so offsets read here are the standard ones.
-    fn midwinter() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-01-15T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc)
+    fn midwinter() -> Timestamp {
+        "2026-01-15T12:00:00Z".parse::<Timestamp>().unwrap()
     }
 
-    fn offset_at(entry: &TimezoneEntry, now: &DateTime<Utc>) -> i32 {
-        entry.tz.at(now).offset().fix().local_minus_utc()
+    fn offset_at(entry: &TimezoneEntry, now: &Timestamp) -> i32 {
+        entry.tz.at(now).offset().seconds()
     }
 
     /// The `(zone, offset seconds, label)` of every result for `query`

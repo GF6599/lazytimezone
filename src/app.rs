@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::clipboard;
 use crate::config;
@@ -940,7 +940,7 @@ impl App {
                 &self.search_query,
                 self.catalogue.entries(),
                 &base_indices,
-                &Utc::now(),
+                &Timestamp::now(),
                 self.favorites.position_map(),
             )
         };
@@ -1098,8 +1098,8 @@ impl App {
     /// configured clipboard tool reports a specific message rather than
     /// silently doing nothing.
     pub(crate) fn copy_time(&mut self) {
-        let now = self.selection.tz.at(&Utc::now());
-        let formatted = now.format("%Y%m%dT%H%M%z").to_string();
+        let now = self.selection.tz.at(&Timestamp::now());
+        let formatted = now.strftime("%Y%m%dT%H%M%z").to_string();
         self.copy_flash = Some(CopyFlash {
             status: match clipboard::copy(&formatted) {
                 Ok(()) => CopyStatus::Success,

@@ -5,31 +5,76 @@
 //! `Asia/Ho_Chi_Minh`. A config file saved under either name opens on
 //! that name.
 
+use std::collections::HashMap;
 use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Zone(Tz);
+/// A zone and the rules behind it. Each name is loaded once and kept for
+/// the life of the process, which the database bounds to a few hundred.
+#[derive(Clone, Copy)]
+pub struct Zone(&'static Rules);
+
+struct Rules {
+    name: &'static str,
+    tz: TimeZone,
+}
+
+static UTC: Rules = Rules {
+    name: "UTC",
+    tz: TimeZone::UTC,
+};
 
 impl Zone {
     /// The zone with this exact IANA name, or none for a name the time
     /// zone database does not hold. The case must match.
     pub fn get(name: &str) -> Option<Self> {
-        name.parse().ok().map(Self)
+        static LOADED: OnceLock<Mutex<HashMap<&'static str, Zone>>> = OnceLock::new();
+        let mut loaded = LOADED
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(&zone) = loaded.get(name) {
+            return Some(zone);
+        }
+        let tz = TimeZone::get(name).ok()?;
+        // The database finds a name in any case and reports its own.
+        if tz.iana_name() != Some(name) {
+            return None;
+        }
+        let name: &'static str = Box::leak(name.into());
+        let zone = Self(Box::leak(Box::new(Rules { name, tz })));
+        loaded.insert(name, zone);
+        Some(zone)
     }
 
     pub fn utc() -> Self {
-        Self(Tz::UTC)
+        Self(&UTC)
     }
 
     pub fn name(self) -> &'static str {
-        self.0.name()
+        self.0.name
     }
 
-    pub fn at(self, instant: &DateTime<Utc>) -> DateTime<Tz> {
-        instant.with_timezone(&self.0)
+    pub fn at(self, instant: &Timestamp) -> ZonedDateTime {
+        instant.to_zoned_datetime(self.0.tz.clone())
+    }
+}
+
+impl PartialEq for Zone {
+    fn eq(&self, other: &Self) -> bool {
+        self.name() == other.name()
+    }
+}
+
+impl Eq for Zone {}
+
+impl Hash for Zone {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.name().hash(state);
     }
 }
 
@@ -39,14 +84,19 @@ impl fmt::Debug for Zone {
     }
 }
 
-/// Zones and local times for tests that name them.
+/// Seconds the wall clock shows since midnight, which on a day with a
+/// daylight saving change differ from the seconds that have passed.
+pub fn seconds_since_midnight(local: &ZonedDateTime) -> i32 {
+    i32::from(local.hour()) * 3600 + i32::from(local.minute()) * 60 + i32::from(local.second())
+}
+
+/// Zones and times for tests that name them.
 #[cfg(test)]
 pub(crate) mod testing {
     // Cargo.toml [lints.clippy] says why tests relax the panic lints.
     #![allow(clippy::panic)]
 
-    use chrono::{DateTime, TimeZone};
-    use chrono_tz::Tz;
+    use jiff::{Timestamp, ZonedDateTime, civil};
 
     use super::Zone;
 
@@ -54,22 +104,31 @@ pub(crate) mod testing {
         Zone::get(name).unwrap_or_else(|| panic!("no zone named {name}"))
     }
 
+    /// The instant a UTC clock reads this time.
+    pub fn instant(year: i16, month: i8, day: i8, hour: i8, minute: i8, second: i8) -> Timestamp {
+        Zone::utc()
+            .date_time(year, month, day, hour, minute, second)
+            .timestamp()
+    }
+
     impl Zone {
         /// The local time in this zone at a wall clock reading that
         /// occurs exactly once.
         pub fn date_time(
             self,
-            year: i32,
-            month: u32,
-            day: u32,
-            hour: u32,
-            minute: u32,
-            second: u32,
-        ) -> DateTime<Tz> {
+            year: i16,
+            month: i8,
+            day: i8,
+            hour: i8,
+            minute: i8,
+            second: i8,
+        ) -> ZonedDateTime {
+            let wall = civil::date(year, month, day).at(hour, minute, second, 0);
             self.0
-                .with_ymd_and_hms(year, month, day, hour, minute, second)
-                .single()
-                .unwrap_or_else(|| {
+                .tz
+                .to_ambiguous_zoned_datetime(wall)
+                .unambiguous()
+                .unwrap_or_else(|_| {
                     panic!("{year}-{month}-{day} {hour}:{minute} is not one time in {self:?}")
                 })
         }
@@ -118,6 +177,28 @@ mod tests {
         // When, then:
         assert_ne!(link, target);
         assert_eq!(link, Zone::get("Asia/Saigon").unwrap());
+    }
+
+    /// A zone follows the rules in force, not the rules of an older
+    /// database.
+    ///
+    /// Given: Vancouver, where British Columbia kept summer time from
+    /// November 2026, so the winter offset stays UTC-7.
+    /// When: the local time in Vancouver is read in December 2026.
+    /// Then: the offset is seven hours behind UTC.
+    ///
+    /// Why it matters: a database from before the change shows every
+    /// clock in the province one hour behind.
+    #[test]
+    fn a_zone_follows_the_rules_in_force() {
+        // Given:
+        let vancouver = testing::zone("America/Vancouver");
+
+        // When:
+        let local = vancouver.at(&testing::instant(2026, 12, 17, 12, 0, 0));
+
+        // Then:
+        assert_eq!(local.offset().seconds(), -7 * 3600);
     }
 
     /// A name with the wrong case, or no zone behind it, finds nothing.
