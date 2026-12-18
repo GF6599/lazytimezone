@@ -38,6 +38,7 @@ mod sky;
 mod theme;
 mod timezone;
 mod ui;
+mod zone;
 
 use std::path::PathBuf;
 

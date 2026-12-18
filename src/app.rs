@@ -29,6 +29,7 @@ use crate::config;
 use crate::search::SearchIndex;
 use crate::theme::Theme;
 use crate::timezone::{self, Coordinates, TimezoneEntry};
+use crate::zone::Zone;
 
 /// Status message prefixes. A newer message of one kind replaces the
 /// older one, so the bar shows the latest state.
@@ -81,7 +82,7 @@ impl Catalogue {
 
 /// Ordered list of favourite timezones with O(1) membership lookup.
 ///
-/// Internally stores parsed [`Tz`](chrono_tz::Tz) values (not strings) so search,
+/// Internally stores [`Zone`] values (not strings) so search,
 /// sort, and rendering paths never re-parse on the hot path. Strings
 /// only appear at the on-disk boundary via
 /// [`Favorites::from_config`] / [`Favorites::to_config`].
@@ -357,13 +358,13 @@ pub enum InputMode {
 /// with no saved city, came from no entry.
 #[derive(Debug, Clone)]
 pub(crate) struct Selection {
-    pub(crate) tz: chrono_tz::Tz,
+    pub(crate) tz: Zone,
     pub(crate) city_name: String,
     pub(crate) catalogue_index: Option<usize>,
 }
 
 impl Selection {
-    pub(crate) fn set(&mut self, idx: usize, tz: chrono_tz::Tz, city_name: impl Into<String>) {
+    pub(crate) fn set(&mut self, idx: usize, tz: Zone, city_name: impl Into<String>) {
         self.tz = tz;
         self.city_name = city_name.into();
         self.catalogue_index = Some(idx);
@@ -516,7 +517,7 @@ impl App {
             }),
         };
         let mut selection = Selection {
-            tz: chrono_tz::Tz::UTC,
+            tz: Zone::utc(),
             city_name: "UTC".to_string(),
             catalogue_index: None,
         };
@@ -1097,7 +1098,7 @@ impl App {
     /// configured clipboard tool reports a specific message rather than
     /// silently doing nothing.
     pub(crate) fn copy_time(&mut self) {
-        let now = Utc::now().with_timezone(&self.selection.tz);
+        let now = self.selection.tz.at(&Utc::now());
         let formatted = now.format("%Y%m%dT%H%M%z").to_string();
         self.copy_flash = Some(CopyFlash {
             status: match clipboard::copy(&formatted) {
@@ -1118,7 +1119,7 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
     use super::*;
-    use chrono_tz::Tz;
+    use crate::zone::testing::zone;
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1186,7 +1187,7 @@ mod tests {
         app.catalogue.get(row.catalogue_idx).unwrap().city
     }
 
-    fn nth_tz(app: &App, n: usize) -> chrono_tz::Tz {
+    fn nth_tz(app: &App, n: usize) -> Zone {
         let row = app
             .filtered_view
             .get(n)
@@ -1270,7 +1271,7 @@ mod tests {
         assert_eq!(first_city(&app), "Shanghai");
         let mut seen = std::collections::HashSet::new();
         assert!((0..len).all(|n| seen.insert(nth_tz(&app, n))));
-        let city_zones: std::collections::HashSet<chrono_tz::Tz> = app
+        let city_zones: std::collections::HashSet<Zone> = app
             .catalogue
             .entries()
             .iter()
@@ -1641,7 +1642,7 @@ mod tests {
         app.promote_selected_panel();
 
         assert_eq!(app.selection.city_name, "Tokyo");
-        assert_eq!(app.selection.tz, chrono_tz::Tz::Asia__Tokyo);
+        assert_eq!(app.selection.tz, zone("Asia/Tokyo"));
     }
 
     // ── Favorites ───────────────────────────────────────────────────
@@ -1929,7 +1930,7 @@ mod tests {
         )
         .unwrap();
         let mut app = App::new(Some(tmp.path()));
-        assert_eq!(app.selection.tz, Tz::UTC);
+        assert_eq!(app.selection.tz, zone("UTC"));
         assert_eq!(app.favorites.len(), 1);
 
         // When:
@@ -1940,7 +1941,7 @@ mod tests {
 
         // Then:
         assert_eq!(restarted.selection.city_name, "Ho Chi Minh City");
-        assert_eq!(restarted.selection.tz, Tz::Asia__Ho_Chi_Minh);
+        assert_eq!(restarted.selection.tz, zone("Asia/Ho_Chi_Minh"));
         assert!(restarted.selection.catalogue_index.is_some());
     }
 
@@ -1971,7 +1972,7 @@ mod tests {
 
         // Then:
         assert_eq!(restarted.selection.city_name, "Tokyo");
-        assert_eq!(restarted.selection.tz, Tz::Asia__Tokyo);
+        assert_eq!(restarted.selection.tz, zone("Asia/Tokyo"));
     }
 
     /// A config file with no main clock opens on UTC.
@@ -1992,7 +1993,7 @@ mod tests {
         let app = App::new(Some(tmp.path()));
 
         // Then:
-        assert_eq!(app.selection.tz, Tz::UTC);
+        assert_eq!(app.selection.tz, zone("UTC"));
         assert_eq!(app.selection.city_name, "UTC");
         assert!(
             app.startup_messages.is_empty(),
@@ -2026,7 +2027,7 @@ mod tests {
         app.cycle_theme();
 
         // Then:
-        assert_eq!(app.selection.tz, Tz::UTC);
+        assert_eq!(app.selection.tz, zone("UTC"));
         assert!(!app.config_load_failed);
         assert_eq!(
             app.startup_messages,
@@ -2042,11 +2043,11 @@ mod tests {
     #[test]
     fn select_timezone_updates_state() {
         let mut app = test_app();
-        assert_eq!(app.selection.tz, chrono_tz::Tz::UTC);
+        assert_eq!(app.selection.tz, zone("UTC"));
 
         apply_query(&mut app, "tokyo");
         app.select_timezone();
-        assert_eq!(app.selection.tz, chrono_tz::Tz::Asia__Tokyo);
+        assert_eq!(app.selection.tz, zone("Asia/Tokyo"));
         assert_eq!(app.selection.city_name, "Tokyo");
     }
 
@@ -2188,7 +2189,7 @@ mod tests {
         assert_eq!(app.input_mode, InputMode::Search);
         app.commit_search_result_and_exit();
         assert_eq!(app.input_mode, InputMode::Normal);
-        assert_eq!(app.selection.tz, chrono_tz::Tz::Asia__Tokyo);
+        assert_eq!(app.selection.tz, zone("Asia/Tokyo"));
         assert_eq!(app.selection.city_name, "Tokyo");
     }
 

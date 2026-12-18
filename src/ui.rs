@@ -59,6 +59,7 @@ use crate::timezone::{
     Coordinates, TimezoneEntry, daylight_margin, daylight_margins, format_utc_offset,
     is_daytime_at, is_daytime_at_coordinates, sun_times,
 };
+use crate::zone::Zone;
 
 /// Top-level render entry point. Splits the frame into the title bar,
 /// the hero clock, the wall and the status bar.
@@ -358,10 +359,7 @@ fn ease_out(t: f64) -> f64 {
 }
 
 fn clock_colour(app: &App, utc_now: &DateTime<Utc>, tc: &ThemeColors) -> Color {
-    if is_daytime_at(
-        app.main_clock_place(),
-        &utc_now.with_timezone(&app.selection.tz),
-    ) {
+    if is_daytime_at(app.main_clock_place(), &app.selection.tz.at(utc_now)) {
         tc.accent
     } else {
         tc.accent_secondary
@@ -384,7 +382,7 @@ fn draw_hero_clock(
     variant: HeroVariant,
     tc: &ThemeColors,
 ) {
-    let now = utc_now.with_timezone(&app.selection.tz);
+    let now = app.selection.tz.at(utc_now);
     let clock_color = clock_colour(app, utc_now, tc);
 
     let time_str = now.format("%H:%M:%S").to_string();
@@ -578,10 +576,7 @@ fn draw_wall(
 /// the subtle colour, with a twinkling star at its peak in the text
 /// colour.
 fn draw_sky(frame: &mut Frame, app: &App, utc_now: &DateTime<Utc>, band: Rect, tc: &ThemeColors) {
-    let is_day = is_daytime_at(
-        app.main_clock_place(),
-        &utc_now.with_timezone(&app.selection.tz),
-    );
+    let is_day = is_daytime_at(app.main_clock_place(), &app.selection.tz.at(utc_now));
     let colours = sky::SkyColours {
         dim: tc.subtle,
         middle: octant::mix(tc.subtle, tc.fg, 0.5),
@@ -609,7 +604,7 @@ fn draw_favorite_panel(
         return;
     };
     let selected = panel_pos == app.selected_panel;
-    let local = utc_now.with_timezone(&entry.tz);
+    let local = entry.tz.at(utc_now);
 
     let border_color = if selected { tc.accent } else { tc.border };
     let title_style = if selected {
@@ -631,8 +626,10 @@ fn draw_favorite_panel(
     frame.render_widget(block, rect);
 
     let time_style = local_time_style(entry, &local, tc);
-    let hero_offset = utc_now
-        .with_timezone(&app.selection.tz)
+    let hero_offset = app
+        .selection
+        .tz
+        .at(utc_now)
         .offset()
         .fix()
         .local_minus_utc();
@@ -738,12 +735,12 @@ fn light_of(margin: f64) -> f32 {
 fn paint_day_strip(
     canvas: &mut octant::Canvas,
     place: Option<Coordinates>,
-    tz: Tz,
-    hero_tz: Tz,
+    tz: Zone,
+    hero_tz: Zone,
     utc_now: &DateTime<Utc>,
     tc: &ThemeColors,
 ) {
-    let hero_now = utc_now.with_timezone(&hero_tz);
+    let hero_now = hero_tz.at(utc_now);
     let hero_midnight =
         *utc_now - TimeDelta::seconds(i64::from(hero_now.num_seconds_from_midnight()));
     let columns = usize::from(STRIP_HOURS) * octant::CELL_WIDTH;
@@ -758,7 +755,7 @@ fn paint_day_strip(
             }
             continue;
         };
-        let margin = daylight_margin(place, &middle.with_timezone(&tz));
+        let margin = daylight_margin(place, &tz.at(&middle));
         let colour = octant::mix(tc.muted, tc.good, light_of(margin));
         for y in 0..octant::CELL_HEIGHT {
             canvas.set(column, y, colour);
@@ -913,7 +910,7 @@ fn paint_map(area: Rect, buf: &mut Buffer, utc_now: &DateTime<Utc>, tc: &ThemeCo
     let layers = map_layers(width, height);
     let latitudes: Vec<f64> = (0..height).map(|y| map_latitude(height, y)).collect();
     let longitudes: Vec<f64> = (0..width).map(|x| map_longitude(width, x)).collect();
-    let margins = daylight_margins(&latitudes, &longitudes, &utc_now.with_timezone(&Tz::UTC));
+    let margins = daylight_margins(&latitudes, &longitudes, &Zone::utc().at(utc_now));
     for row in 0..area.height {
         for column in 0..area.width {
             let left = usize::from(column) * octant::CELL_WIDTH;
@@ -1208,7 +1205,7 @@ fn map_legend(
         let Some(entry) = app.favorites.at(pos).and_then(|idx| app.catalogue.get(idx)) else {
             continue;
         };
-        let local = utc_now.with_timezone(&entry.tz);
+        let local = entry.tz.at(utc_now);
         let time = local.format("%H:%M").to_string();
         let item_width = entry.city.width() + 1 + time.width();
         if lines.is_empty() || used + SEPARATOR.width() + item_width > usize::from(width) {
@@ -1358,7 +1355,7 @@ fn picker_row<'a>(
         return Line::from("");
     };
     let selected = n == app.selected_row;
-    let local = utc_now.with_timezone(&entry.tz);
+    let local = entry.tz.at(utc_now);
     let time = local.format("%H:%M").to_string();
 
     let mut label = display_name.to_string();
