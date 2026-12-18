@@ -10,8 +10,9 @@ description = "A terminal world clock browser with search by city, region, or UT
 [dependencies]
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 crossterm = "0.29"
-chrono = "0.4"
-chrono-tz = "0.10"
+# The zone database travels in the binary, so every machine and every test
+# run reads the same rules.
+jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 unicode-width = "0.2"

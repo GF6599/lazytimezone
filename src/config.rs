@@ -31,6 +31,7 @@
 
 use crate::theme::Theme;
 use crate::timezone::TimezoneEntry;
+use crate::zone::Zone;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -94,10 +95,9 @@ impl SavedCity {
             SavedCity::City { city, admin1, cc } => entries
                 .iter()
                 .position(|e| e.city == city && e.admin1 == admin1 && e.cc == cc),
-            SavedCity::Zone(zone) => zone
-                .parse::<chrono_tz::Tz>()
-                .ok()
-                .and_then(|tz| entries.iter().position(|e| e.tz == tz)),
+            SavedCity::Zone(zone) => {
+                Zone::get(zone).and_then(|tz| entries.iter().position(|e| e.tz == tz))
+            }
         }
     }
 

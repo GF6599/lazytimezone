@@ -17,9 +17,9 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use chrono::offset::Offset;
-use chrono::{DateTime, Datelike, Timelike};
-use chrono_tz::Tz;
+use jiff::ZonedDateTime;
+
+use crate::zone::{Zone, seconds_since_midnight};
 
 const CITIES_TSV: &str = include_str!("../data/cities.tsv");
 const ZONE_NAMES_TSV: &str = include_str!("../data/zone_names.tsv");
@@ -39,8 +39,7 @@ pub struct TimezoneEntry {
     pub country: &'static str,
     /// ISO 3166 two-letter country code.
     pub cc: &'static str,
-    /// IANA timezone identifier from [`chrono_tz`].
-    pub tz: Tz,
+    pub tz: Zone,
     /// Where the city is. Drives the day/night colouring via
     /// [`is_daytime_at_coordinates`]: for high-latitude cities the
     /// daylight window varies dramatically by season. `None` for a
@@ -103,7 +102,7 @@ fn parse_city_row(line: &'static str) -> Option<TimezoneEntry> {
         longitude,
     });
     let population: u64 = cols.next()?.parse().ok()?;
-    let tz: Tz = cols.next()?.parse().ok()?;
+    let tz = Zone::get(cols.next()?)?;
     Some(TimezoneEntry {
         city,
         ascii,
@@ -128,17 +127,17 @@ pub(crate) struct SupplementalSearchTerm {
 
 /// Curated phrases for `tz` from the embedded `zone_names.tsv`.
 /// Empty for a zone with no curated names.
-pub(crate) fn zone_search_terms(tz: Tz) -> &'static [SupplementalSearchTerm] {
-    static TERMS: OnceLock<HashMap<Tz, Vec<SupplementalSearchTerm>>> = OnceLock::new();
+pub(crate) fn zone_search_terms(tz: Zone) -> &'static [SupplementalSearchTerm] {
+    static TERMS: OnceLock<HashMap<Zone, Vec<SupplementalSearchTerm>>> = OnceLock::new();
     let by_zone = TERMS.get_or_init(|| {
-        let mut map: HashMap<Tz, Vec<SupplementalSearchTerm>> = HashMap::new();
+        let mut map: HashMap<Zone, Vec<SupplementalSearchTerm>> = HashMap::new();
         for line in data_rows(ZONE_NAMES_TSV) {
             let mut cols = line.split('\t');
             let (Some(zone), Some(raw), Some(display)) = (cols.next(), cols.next(), cols.next())
             else {
                 continue;
             };
-            let Ok(zone) = zone.parse::<Tz>() else {
+            let Some(zone) = Zone::get(zone) else {
                 continue;
             };
             map.entry(zone).or_default().push(SupplementalSearchTerm {
@@ -209,46 +208,48 @@ pub(crate) fn country_search_aliases(country: &str) -> &'static [&'static str] {
 /// stores, so the inverted form never leaves this table.
 /// `a_fixed_offset_row_reports_the_offset_its_name_claims` checks every
 /// pair against the real offset.
-const FIXED_OFFSETS: &[(&str, Tz)] = &[
-    ("UTC+14", Tz::Etc__GMTMinus14),
-    ("UTC+13", Tz::Etc__GMTMinus13),
-    ("UTC+12", Tz::Etc__GMTMinus12),
-    ("UTC+11", Tz::Etc__GMTMinus11),
-    ("UTC+10", Tz::Etc__GMTMinus10),
-    ("UTC+9", Tz::Etc__GMTMinus9),
-    ("UTC+8", Tz::Etc__GMTMinus8),
-    ("UTC+7", Tz::Etc__GMTMinus7),
-    ("UTC+6", Tz::Etc__GMTMinus6),
-    ("UTC+5", Tz::Etc__GMTMinus5),
-    ("UTC+4", Tz::Etc__GMTMinus4),
-    ("UTC+3", Tz::Etc__GMTMinus3),
-    ("UTC+2", Tz::Etc__GMTMinus2),
-    ("UTC+1", Tz::Etc__GMTMinus1),
-    ("UTC", Tz::UTC),
-    ("UTC-1", Tz::Etc__GMTPlus1),
-    ("UTC-2", Tz::Etc__GMTPlus2),
-    ("UTC-3", Tz::Etc__GMTPlus3),
-    ("UTC-4", Tz::Etc__GMTPlus4),
-    ("UTC-5", Tz::Etc__GMTPlus5),
-    ("UTC-6", Tz::Etc__GMTPlus6),
-    ("UTC-7", Tz::Etc__GMTPlus7),
-    ("UTC-8", Tz::Etc__GMTPlus8),
-    ("UTC-9", Tz::Etc__GMTPlus9),
-    ("UTC-10", Tz::Etc__GMTPlus10),
-    ("UTC-11", Tz::Etc__GMTPlus11),
-    ("UTC-12", Tz::Etc__GMTPlus12),
+const FIXED_OFFSETS: &[(&str, &str)] = &[
+    ("UTC+14", "Etc/GMT-14"),
+    ("UTC+13", "Etc/GMT-13"),
+    ("UTC+12", "Etc/GMT-12"),
+    ("UTC+11", "Etc/GMT-11"),
+    ("UTC+10", "Etc/GMT-10"),
+    ("UTC+9", "Etc/GMT-9"),
+    ("UTC+8", "Etc/GMT-8"),
+    ("UTC+7", "Etc/GMT-7"),
+    ("UTC+6", "Etc/GMT-6"),
+    ("UTC+5", "Etc/GMT-5"),
+    ("UTC+4", "Etc/GMT-4"),
+    ("UTC+3", "Etc/GMT-3"),
+    ("UTC+2", "Etc/GMT-2"),
+    ("UTC+1", "Etc/GMT-1"),
+    ("UTC", "UTC"),
+    ("UTC-1", "Etc/GMT+1"),
+    ("UTC-2", "Etc/GMT+2"),
+    ("UTC-3", "Etc/GMT+3"),
+    ("UTC-4", "Etc/GMT+4"),
+    ("UTC-5", "Etc/GMT+5"),
+    ("UTC-6", "Etc/GMT+6"),
+    ("UTC-7", "Etc/GMT+7"),
+    ("UTC-8", "Etc/GMT+8"),
+    ("UTC-9", "Etc/GMT+9"),
+    ("UTC-10", "Etc/GMT+10"),
+    ("UTC-11", "Etc/GMT+11"),
+    ("UTC-12", "Etc/GMT+12"),
 ];
 
 fn fixed_offset_entries() -> impl Iterator<Item = TimezoneEntry> {
-    FIXED_OFFSETS.iter().map(|&(city, tz)| TimezoneEntry {
-        city,
-        ascii: "",
-        admin1: "",
-        country: "",
-        cc: "",
-        tz,
-        coordinates: None,
-        population: 0,
+    FIXED_OFFSETS.iter().filter_map(|&(city, zone)| {
+        Some(TimezoneEntry {
+            city,
+            ascii: "",
+            admin1: "",
+            country: "",
+            cc: "",
+            tz: Zone::get(zone)?,
+            coordinates: None,
+            population: 0,
+        })
     })
 }
 
@@ -273,7 +274,7 @@ pub fn zone_representatives() -> &'static [usize] {
 
 /// Continent-level region derived from the IANA identifier, e.g.
 /// "America" for `America/New_York`. Search-only.
-pub(crate) fn region_of(tz: Tz) -> &'static str {
+pub(crate) fn region_of(tz: Zone) -> &'static str {
     tz.name().split('/').next().unwrap_or("")
 }
 
@@ -283,12 +284,12 @@ pub(crate) fn region_of(tz: Tz) -> &'static str {
 ///
 /// Inputs:
 /// - `latitude_deg`: positive = north, negative = south
-/// - `day_of_year`: 1..=366 (e.g. from `chrono::Datelike::ordinal`)
+/// - `day_of_year`: 1..=366 (e.g. from `ZonedDateTime::day_of_year`)
 ///
 /// Polar regions:
 /// - Polar day → returns `(0.0, 24.0)` (sun never sets)
 /// - Polar night → returns `(12.0, 12.0)` (the sun never rises, an empty window)
-pub(crate) fn sun_window(latitude_deg: f64, day_of_year: u32) -> (f64, f64) {
+pub(crate) fn sun_window(latitude_deg: f64, day_of_year: i16) -> (f64, f64) {
     use std::f64::consts::PI;
 
     let lat = latitude_deg.to_radians();
@@ -296,7 +297,7 @@ pub(crate) fn sun_window(latitude_deg: f64, day_of_year: u32) -> (f64, f64) {
     // The 365.0 denominator ignores leap years, introducing a ~1-day phase
     // error that's negligible for a binary day/night decision.
     let declination =
-        (-23.44_f64).to_radians() * (2.0 * PI / 365.0 * (day_of_year as f64 + 10.0)).cos();
+        (-23.44_f64).to_radians() * (2.0 * PI / 365.0 * (f64::from(day_of_year) + 10.0)).cos();
 
     // Hour angle of sunrise/sunset, with the sun's centre 0.833° below
     // the horizon: refraction lifts its image by about 0.567°, and its
@@ -319,15 +320,15 @@ pub(crate) fn sun_window(latitude_deg: f64, day_of_year: u32) -> (f64, f64) {
 /// minutes for each degree west, less the equation of time, plus the
 /// zone's UTC offset on that date. It can fall past 24, as on
 /// Kiritimati at 36.5.
-fn solar_noon(longitude: f64, local: &DateTime<Tz>) -> f64 {
-    let offset_hours = f64::from(local.offset().fix().local_minus_utc()) / 3600.0;
-    12.0 - longitude / 15.0 - equation_of_time_minutes(local.ordinal()) / 60.0 + offset_hours
+fn solar_noon(longitude: f64, local: &ZonedDateTime) -> f64 {
+    let offset_hours = f64::from(local.offset().seconds()) / 3600.0;
+    12.0 - longitude / 15.0 - equation_of_time_minutes(local.day_of_year()) / 60.0 + offset_hours
 }
 
 /// How far the sun runs ahead of a uniform clock, in minutes, from
 /// about −14 in February to about +16 in November. The usual
 /// three-term approximation, good to within a minute.
-fn equation_of_time_minutes(day_of_year: u32) -> f64 {
+fn equation_of_time_minutes(day_of_year: i16) -> f64 {
     let b = (360.0 / 365.0 * (f64::from(day_of_year) - 81.0)).to_radians();
     9.87 * (2.0 * b).sin() - 7.53 * b.cos() - 1.5 * b.sin()
 }
@@ -335,15 +336,15 @@ fn equation_of_time_minutes(day_of_year: u32) -> f64 {
 /// Returns `(sunrise, sunset)` at `place` on `local`'s date, in hours
 /// of `local`'s clock. Either can fall below 0 or past 24 when the
 /// place's solar noon sits far from 12:00 on its clock.
-pub(crate) fn sun_times(place: Coordinates, local: &DateTime<Tz>) -> (f64, f64) {
-    let (sunrise, sunset) = sun_window(place.latitude, local.ordinal());
+pub(crate) fn sun_times(place: Coordinates, local: &ZonedDateTime) -> (f64, f64) {
+    let (sunrise, sunset) = sun_window(place.latitude, local.day_of_year());
     let shift = solar_noon(place.longitude, local) - 12.0;
     (sunrise + shift, sunset + shift)
 }
 
 /// Returns true when `local` falls inside the daytime window at
 /// `place`. A fixed offset has no place, so it takes 6:00 to 18:00.
-pub fn is_daytime_at(place: Option<Coordinates>, local: &DateTime<Tz>) -> bool {
+pub fn is_daytime_at(place: Option<Coordinates>, local: &ZonedDateTime) -> bool {
     match place {
         Some(place) => is_daytime_at_coordinates(place, local),
         None => (6..18).contains(&local.hour()),
@@ -352,7 +353,7 @@ pub fn is_daytime_at(place: Option<Coordinates>, local: &DateTime<Tz>) -> bool {
 
 /// Half the length of the day at `latitude` on day `ordinal` of the
 /// year, in hours.
-fn half_day(latitude: f64, ordinal: u32) -> f64 {
+fn half_day(latitude: f64, ordinal: i16) -> f64 {
     let (sunrise, sunset) = sun_window(latitude, ordinal);
     (sunset - sunrise) / 2.0
 }
@@ -366,8 +367,8 @@ fn from_noon(hour: f64, solar_noon: f64) -> f64 {
 }
 
 /// `local` as hours after midnight on its own clock.
-fn clock_hours(local: &DateTime<Tz>) -> f64 {
-    f64::from(local.num_seconds_from_midnight()) / 3600.0
+fn clock_hours(local: &ZonedDateTime) -> f64 {
+    f64::from(seconds_since_midnight(local)) / 3600.0
 }
 
 /// The hours to the nearer edge of a day of `half_day` hours either side
@@ -383,8 +384,8 @@ fn margin(half_day: f64, from_noon: f64) -> f64 {
     }
 }
 
-pub fn is_daytime_at_coordinates(place: Coordinates, local: &DateTime<Tz>) -> bool {
-    let half_day = half_day(place.latitude, local.ordinal());
+pub fn is_daytime_at_coordinates(place: Coordinates, local: &ZonedDateTime) -> bool {
+    let half_day = half_day(place.latitude, local.day_of_year());
     let from_noon = from_noon(clock_hours(local), solar_noon(place.longitude, local));
     -half_day <= from_noon && from_noon < half_day
 }
@@ -392,9 +393,9 @@ pub fn is_daytime_at_coordinates(place: Coordinates, local: &DateTime<Tz>) -> bo
 /// The hours from `local` to the nearer sunrise or sunset at `place`:
 /// above 0 inside the day and below 0 inside the night. A polar day gives
 /// positive infinity, and a polar night negative infinity.
-pub(crate) fn daylight_margin(place: Coordinates, local: &DateTime<Tz>) -> f64 {
+pub(crate) fn daylight_margin(place: Coordinates, local: &ZonedDateTime) -> f64 {
     margin(
-        half_day(place.latitude, local.ordinal()),
+        half_day(place.latitude, local.day_of_year()),
         from_noon(clock_hours(local), solar_noon(place.longitude, local)),
     )
 }
@@ -407,7 +408,7 @@ pub(crate) fn daylight_margin(place: Coordinates, local: &DateTime<Tz>) -> f64 {
 pub(crate) fn daylight_margins(
     latitudes: &[f64],
     longitudes: &[f64],
-    local: &DateTime<Tz>,
+    local: &ZonedDateTime,
 ) -> Vec<f64> {
     let hour = clock_hours(local);
     let from_noons: Vec<f64> = longitudes
@@ -417,7 +418,7 @@ pub(crate) fn daylight_margins(
     latitudes
         .iter()
         .flat_map(|&latitude| {
-            let half_day = half_day(latitude, local.ordinal());
+            let half_day = half_day(latitude, local.day_of_year());
             from_noons
                 .iter()
                 .map(move |&from_noon| margin(half_day, from_noon))
@@ -450,8 +451,7 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
     use super::*;
-    use chrono::TimeZone;
-    use chrono::offset::Offset;
+    use crate::zone::testing::zone;
 
     fn approx(a: f64, b: f64, tol: f64) -> bool {
         (a - b).abs() < tol
@@ -494,21 +494,42 @@ mod tests {
     fn sun_times_match_the_almanac_within_minutes() {
         // Given:
         let cases = [
-            (Tz::Europe__London, 51.51, -0.13, (6, 21), (4, 43), (21, 21)),
             (
-                Tz::Europe__London,
+                zone("Europe/London"),
+                51.51,
+                -0.13,
+                (6, 21),
+                (4, 43),
+                (21, 21),
+            ),
+            (
+                zone("Europe/London"),
                 51.51,
                 -0.13,
                 (10, 12),
                 (7, 22),
                 (18, 12),
             ),
-            (Tz::Europe__London, 51.51, -0.13, (12, 21), (8, 4), (15, 54)),
-            (Tz::Europe__Madrid, 40.42, -3.70, (6, 21), (6, 44), (21, 48)),
-            (Tz::Asia__Tokyo, 35.69, 139.69, (6, 21), (4, 25), (19, 0)),
+            (
+                zone("Europe/London"),
+                51.51,
+                -0.13,
+                (12, 21),
+                (8, 4),
+                (15, 54),
+            ),
+            (
+                zone("Europe/Madrid"),
+                40.42,
+                -3.70,
+                (6, 21),
+                (6, 44),
+                (21, 48),
+            ),
+            (zone("Asia/Tokyo"), 35.69, 139.69, (6, 21), (4, 25), (19, 0)),
         ];
         for (tz, latitude, longitude, (month, day), rise, set) in cases {
-            let date = tz.with_ymd_and_hms(2026, month, day, 12, 0, 0).unwrap();
+            let date = tz.date_time(2026, month, day, 12, 0, 0);
             let place = Coordinates {
                 latitude,
                 longitude,
@@ -521,7 +542,7 @@ mod tests {
             let hours = |(h, m): (u32, u32)| f64::from(h) + f64::from(m) / 60.0;
             assert!(
                 approx(sunrise, hours(rise), 0.1) && approx(sunset, hours(set), 0.1),
-                "{tz} {month}-{day}: got rise {sunrise:.2}, set {sunset:.2}, almanac {rise:?} {set:?}"
+                "{tz:?} {month}-{day}: got rise {sunrise:.2}, set {sunset:.2}, almanac {rise:?} {set:?}"
             );
         }
     }
@@ -543,8 +564,8 @@ mod tests {
             latitude: 2.02,
             longitude: -157.49,
         };
-        let tz = Tz::Pacific__Kiritimati;
-        let at = |hour| tz.with_ymd_and_hms(2026, 6, 21, hour, 0, 0).unwrap();
+        let tz = zone("Pacific/Kiritimati");
+        let at = |hour| tz.date_time(2026, 6, 21, hour, 0, 0);
 
         // When:
         let (noon, midnight) = (
@@ -577,11 +598,7 @@ mod tests {
             latitude: 51.51,
             longitude: -0.13,
         };
-        let at = |hour, minute| {
-            Tz::Europe__London
-                .with_ymd_and_hms(2026, 6, 21, hour, minute, 0)
-                .unwrap()
-        };
+        let at = |hour, minute| zone("Europe/London").date_time(2026, 6, 21, hour, minute, 0);
 
         // When, then:
         for quarter in 0..96 {
@@ -613,7 +630,7 @@ mod tests {
         // Given:
         let latitudes = [80.0, 51.5, 0.0, -33.9, -58.0];
         let longitudes = [-180.0, -100.0, -0.13, 77.2, 139.7, 179.0];
-        let utc = Tz::UTC.with_ymd_and_hms(2026, 6, 21, 12, 0, 0).unwrap();
+        let utc = zone("UTC").date_time(2026, 6, 21, 12, 0, 0);
 
         // When:
         let grid = daylight_margins(&latitudes, &longitudes, &utc);
@@ -650,11 +667,11 @@ mod tests {
             latitude: 78.22,
             longitude: 15.65,
         };
-        let tz = Tz::Arctic__Longyearbyen;
+        let tz = zone("Arctic/Longyearbyen");
 
         // When:
-        let summer = daylight_margin(place, &tz.with_ymd_and_hms(2026, 6, 21, 0, 0, 0).unwrap());
-        let winter = daylight_margin(place, &tz.with_ymd_and_hms(2026, 12, 21, 0, 0, 0).unwrap());
+        let summer = daylight_margin(place, &tz.date_time(2026, 6, 21, 0, 0, 0));
+        let winter = daylight_margin(place, &tz.date_time(2026, 12, 21, 0, 0, 0));
 
         // Then:
         assert_eq!(summer, f64::INFINITY);
@@ -705,25 +722,24 @@ mod tests {
     /// both axes. Casey comes from zone.tab rather than GeoNames.
     #[test]
     fn known_city_coordinates_within_tolerance() {
-        use chrono_tz::Tz;
-        let cases: &[(Tz, f64, f64, &str)] = &[
-            (Tz::Europe__London, 51.51, -0.13, "London"),
-            (Tz::Asia__Tokyo, 35.69, 139.69, "Tokyo"),
-            (Tz::America__New_York, 40.71, -74.01, "New York"),
-            (Tz::Australia__Sydney, -33.87, 151.21, "Sydney"),
-            (Tz::Atlantic__Reykjavik, 64.13, -21.90, "Reykjavík"),
+        let cases: &[(Zone, f64, f64, &str)] = &[
+            (zone("Europe/London"), 51.51, -0.13, "London"),
+            (zone("Asia/Tokyo"), 35.69, 139.69, "Tokyo"),
+            (zone("America/New_York"), 40.71, -74.01, "New York"),
+            (zone("Australia/Sydney"), -33.87, 151.21, "Sydney"),
+            (zone("Atlantic/Reykjavik"), 64.13, -21.90, "Reykjavík"),
             (
-                Tz::America__Argentina__Buenos_Aires,
+                zone("America/Argentina/Buenos_Aires"),
                 -34.60,
                 -58.38,
                 "Buenos Aires",
             ),
-            (Tz::Asia__Singapore, 1.29, 103.85, "Singapore"),
-            (Tz::Africa__Cairo, 30.04, 31.25, "Cairo"),
-            (Tz::Pacific__Auckland, -36.85, 174.76, "Auckland"),
-            (Tz::America__Los_Angeles, 34.05, -118.24, "Los Angeles"),
-            (Tz::America__Resolute, 74.70, -94.83, "Resolute"),
-            (Tz::Antarctica__Casey, -66.28, 110.52, "Casey"),
+            (zone("Asia/Singapore"), 1.29, 103.85, "Singapore"),
+            (zone("Africa/Cairo"), 30.04, 31.25, "Cairo"),
+            (zone("Pacific/Auckland"), -36.85, 174.76, "Auckland"),
+            (zone("America/Los_Angeles"), 34.05, -118.24, "Los Angeles"),
+            (zone("America/Resolute"), 74.70, -94.83, "Resolute"),
+            (zone("Antarctica/Casey"), -66.28, 110.52, "Casey"),
         ];
         for &(tz, latitude, longitude, name) in cases {
             let actual = all_timezones()
@@ -782,18 +798,22 @@ mod tests {
         assert_eq!(names, expected);
     }
 
-    /// Each fixed-offset row keeps the offset its name claims.
-    /// Given every fixed-offset row in the catalogue,
-    /// when each one resolves its offset now,
-    /// then the offset equals the hours in its name.
+    /// Each fixed offset is a catalogue row with the offset its name claims.
+    /// Given every fixed offset in the table,
+    /// when its catalogue row resolves its offset now,
+    /// then the row exists and the offset equals the hours in its name.
     /// Why it matters: the IANA names invert the sign, since `Etc/GMT+5`
     /// is UTC-5, so a row copied from the name puts the offset on the
-    /// wrong side of UTC.
+    /// wrong side of UTC. A zone the database lacks drops its row.
     #[test]
     fn a_fixed_offset_row_reports_the_offset_its_name_claims() {
         // Given:
-        let now = chrono::Utc::now();
-        for entry in all_timezones().iter().filter(|e| e.is_fixed_offset()) {
+        let now = jiff::Timestamp::now();
+        for &(name, _) in FIXED_OFFSETS {
+            let entry = all_timezones()
+                .iter()
+                .find(|e| e.is_fixed_offset() && e.city == name)
+                .unwrap_or_else(|| panic!("{name} has no catalogue row"));
             let claimed: i32 = match entry.city.strip_prefix("UTC") {
                 Some("") => 0,
                 Some(rest) => rest.parse().expect("a signed hour count"),
@@ -801,11 +821,7 @@ mod tests {
             };
 
             // When:
-            let actual = now
-                .with_timezone(&entry.tz)
-                .offset()
-                .fix()
-                .local_minus_utc();
+            let actual = entry.tz.at(&now).offset().seconds();
 
             // Then:
             assert_eq!(
@@ -828,9 +844,8 @@ mod tests {
             else {
                 panic!("zone_names.tsv needs three columns and a 0 or 1 flag: {line:?}");
             };
-            let tz: Tz = zone
-                .parse()
-                .unwrap_or_else(|_| panic!("zone_names.tsv has a bad zone {zone:?}"));
+            let tz =
+                Zone::get(zone).unwrap_or_else(|| panic!("zone_names.tsv has a bad zone {zone:?}"));
             assert!(
                 all_timezones().iter().any(|e| e.tz == tz),
                 "zone_names.tsv names {zone}, which has no catalogue row"
@@ -867,7 +882,7 @@ mod tests {
     /// form, a curated city alias, or a curated zone phrase.
     /// Case-insensitive, because short codes are stored upper-case
     /// but typed in any case.
-    fn assert_findable(tz: Tz, term: &str) {
+    fn assert_findable(tz: Zone, term: &str) {
         let found = all_timezones().iter().filter(|e| e.tz == tz).any(|e| {
             e.city.eq_ignore_ascii_case(term)
                 || e.ascii.eq_ignore_ascii_case(term)
@@ -886,13 +901,13 @@ mod tests {
     /// 3-char minimum on contains-mode meant they never matched.
     #[test]
     fn nyc_la_sf_kl_resolve_to_their_cities() {
-        assert_findable(Tz::America__New_York, "NYC");
-        assert_findable(Tz::America__New_York, "NY");
-        assert_findable(Tz::America__Los_Angeles, "LA");
-        assert_findable(Tz::America__Los_Angeles, "SF");
-        assert_findable(Tz::Asia__Kuala_Lumpur, "KL");
-        assert_findable(Tz::Asia__Hong_Kong, "HK");
-        assert_findable(Tz::Asia__Singapore, "SG");
+        assert_findable(zone("America/New_York"), "NYC");
+        assert_findable(zone("America/New_York"), "NY");
+        assert_findable(zone("America/Los_Angeles"), "LA");
+        assert_findable(zone("America/Los_Angeles"), "SF");
+        assert_findable(zone("Asia/Kuala_Lumpur"), "KL");
+        assert_findable(zone("Asia/Hong_Kong"), "HK");
+        assert_findable(zone("Asia/Singapore"), "SG");
     }
 
     /// Section B: IATA airport codes route to the city whose timezone the
@@ -900,33 +915,33 @@ mod tests {
     /// surprising one (Central Time → America/Chicago), so it's pinned here.
     #[test]
     fn airport_codes_lhr_jfk_hnd_route_to_expected_tz() {
-        assert_findable(Tz::Europe__London, "LHR");
-        assert_findable(Tz::America__New_York, "JFK");
-        assert_findable(Tz::America__New_York, "ATL"); // Atlanta is Eastern.
-        assert_findable(Tz::America__Chicago, "DFW"); // Dallas is Central.
-        assert_findable(Tz::America__Los_Angeles, "SFO"); // SF is Pacific.
-        assert_findable(Tz::Asia__Tokyo, "HND");
-        assert_findable(Tz::Asia__Tokyo, "NRT");
-        assert_findable(Tz::Asia__Singapore, "SIN");
-        assert_findable(Tz::Pacific__Auckland, "AKL");
+        assert_findable(zone("Europe/London"), "LHR");
+        assert_findable(zone("America/New_York"), "JFK");
+        assert_findable(zone("America/New_York"), "ATL"); // Atlanta is Eastern.
+        assert_findable(zone("America/Chicago"), "DFW"); // Dallas is Central.
+        assert_findable(zone("America/Los_Angeles"), "SFO"); // SF is Pacific.
+        assert_findable(zone("Asia/Tokyo"), "HND");
+        assert_findable(zone("Asia/Tokyo"), "NRT");
+        assert_findable(zone("Asia/Singapore"), "SIN");
+        assert_findable(zone("Pacific/Auckland"), "AKL");
     }
 
     /// Section C: historical / colloquial city and country names route to
     /// the modern catalogue entry without overriding its display label.
     #[test]
     fn historical_names_bombay_kiev_route_correctly() {
-        assert_findable(Tz::Asia__Kolkata, "Bombay");
-        assert_findable(Tz::Asia__Kolkata, "Calcutta");
-        assert_findable(Tz::Asia__Kolkata, "Madras");
-        assert_findable(Tz::Europe__Kyiv, "Kiev");
-        assert_findable(Tz::Asia__Yangon, "Burma");
-        assert_findable(Tz::Asia__Colombo, "Ceylon");
-        assert_findable(Tz::Asia__Tehran, "Persia");
-        assert_findable(Tz::Asia__Bangkok, "Siam");
-        assert_findable(Tz::Europe__Amsterdam, "Holland");
+        assert_findable(zone("Asia/Kolkata"), "Bombay");
+        assert_findable(zone("Asia/Kolkata"), "Calcutta");
+        assert_findable(zone("Asia/Kolkata"), "Madras");
+        assert_findable(zone("Europe/Kyiv"), "Kiev");
+        assert_findable(zone("Asia/Yangon"), "Burma");
+        assert_findable(zone("Asia/Colombo"), "Ceylon");
+        assert_findable(zone("Asia/Tehran"), "Persia");
+        assert_findable(zone("Asia/Bangkok"), "Siam");
+        assert_findable(zone("Europe/Amsterdam"), "Holland");
         // Saigon was already aliased before this change. Check that it is still
         // resolvable so a future cleanup doesn't accidentally drop it.
-        assert_findable(Tz::Asia__Ho_Chi_Minh, "Saigon");
+        assert_findable(zone("Asia/Ho_Chi_Minh"), "Saigon");
     }
 
     /// Section D: country abbreviations and endonyms resolve via
@@ -988,7 +1003,7 @@ mod tests {
 
         for (zone, place) in expected {
             // When:
-            let tz: Tz = zone.parse().expect("the test names a real zone");
+            let tz = Zone::get(zone).expect("the test names a real zone");
             let places: Vec<&str> = all_timezones()
                 .iter()
                 .filter(|e| e.tz == tz)

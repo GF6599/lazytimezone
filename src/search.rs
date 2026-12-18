@@ -46,9 +46,7 @@ use crate::timezone::{
     SupplementalSearchTerm, TimezoneEntry, city_search_aliases, country_search_aliases,
     format_utc_offset, region_of, zone_search_terms,
 };
-use chrono::DateTime;
-use chrono::Utc;
-use chrono::offset::Offset;
+use jiff::Timestamp;
 
 /// Minimum query length required for a contains-style (substring) match.
 ///
@@ -108,7 +106,7 @@ impl SearchIndex {
         query_text: &str,
         entries: &[TimezoneEntry],
         base_indices: &[usize],
-        now: &DateTime<Utc>,
+        now: &Timestamp,
         favorite_positions: &HashMap<usize, usize>,
     ) -> Option<Vec<(usize, &'static str, u32)>> {
         let query = SearchQuery::new(query_text);
@@ -125,11 +123,7 @@ impl SearchIndex {
             .copied()
             .filter_map(|i| {
                 let entry = &entries[i];
-                let offset_secs = now
-                    .with_timezone(&entry.tz)
-                    .offset()
-                    .fix()
-                    .local_minus_utc();
+                let offset_secs = entry.tz.at(now).offset().seconds();
                 let offset_terms = offset_cache
                     .entry(offset_secs)
                     .or_insert_with(|| offset_search_terms(offset_secs));
@@ -219,7 +213,7 @@ impl TimezoneSearchData {
             timezone_words: if entry.is_fixed_offset() {
                 String::new()
             } else {
-                normalize_search_text(&entry.tz.to_string())
+                normalize_search_text(entry.tz.name())
             },
             state: normalize_search_text(entry.admin1),
             // Per-city aliases: the ASCII transliteration plus the
@@ -709,7 +703,8 @@ mod tests {
     // rationale on why production lints are relaxed inside test modules.
     #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-    use chrono_tz::Tz;
+    use crate::zone::Zone;
+    use crate::zone::testing::zone;
 
     use super::*;
 
@@ -829,28 +824,23 @@ mod tests {
         favorites: &HashMap<usize, usize>,
     ) -> Option<Vec<(usize, &'static str, u32)>> {
         let base: Vec<usize> = (0..entries.len()).collect();
-        let now = Utc::now();
+        let now = Timestamp::now();
         index.search(query, entries, &base, &now, favorites)
     }
 
     /// Mid-January, when no zone in either hemisphere is changing its
     /// offset, so offsets read here are the standard ones.
-    fn midwinter() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-01-15T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc)
+    fn midwinter() -> Timestamp {
+        "2026-01-15T12:00:00Z".parse::<Timestamp>().unwrap()
     }
 
-    fn offset_at(entry: &TimezoneEntry, now: &DateTime<Utc>) -> i32 {
-        now.with_timezone(&entry.tz)
-            .offset()
-            .fix()
-            .local_minus_utc()
+    fn offset_at(entry: &TimezoneEntry, now: &Timestamp) -> i32 {
+        entry.tz.at(now).offset().seconds()
     }
 
     /// The `(zone, offset seconds, label)` of every result for `query`
     /// in midwinter.
-    fn midwinter_results(query: &str) -> Vec<(Tz, i32, &'static str)> {
+    fn midwinter_results(query: &str) -> Vec<(Zone, i32, &'static str)> {
         let (entries, index) = fixture();
         let base: Vec<usize> = (0..entries.len()).collect();
         let now = midwinter();
@@ -876,7 +866,7 @@ mod tests {
             let results = midwinter_results(query);
 
             assert!(
-                results.iter().any(|(tz, ..)| *tz == Tz::Europe__London),
+                results.iter().any(|(tz, ..)| *tz == zone("Europe/London")),
                 "{query}: London missing"
             );
             let off: Vec<_> = results
@@ -904,7 +894,11 @@ mod tests {
     fn a_gmt_offset_lists_no_fixed_offset_of_the_opposite_sign() {
         let results = midwinter_results("gmt-10");
 
-        assert!(results.iter().any(|(tz, ..)| *tz == Tz::Pacific__Honolulu));
+        assert!(
+            results
+                .iter()
+                .any(|(tz, ..)| *tz == zone("Pacific/Honolulu"))
+        );
         assert!(results.iter().any(|(_, _, label)| *label == "UTC-10"));
         let opposite: Vec<_> = results
             .iter()
@@ -926,7 +920,7 @@ mod tests {
     fn a_bare_hour_matches_that_hour_and_not_longer_offsets() {
         let results = midwinter_results("gmt 1");
 
-        assert!(results.iter().any(|(tz, ..)| *tz == Tz::Europe__Paris));
+        assert!(results.iter().any(|(tz, ..)| *tz == zone("Europe/Paris")));
         let longer: Vec<_> = results
             .iter()
             .filter(|(_, offset, _)| offset.abs() >= 36_000)
@@ -956,7 +950,7 @@ mod tests {
             .filter(|(_, _, label)| *label == "Washington DC")
             .collect();
         assert_eq!(labelled.len(), 1, "labelled: {labelled:?}");
-        assert_eq!(labelled[0].0, Tz::America__New_York);
+        assert_eq!(labelled[0].0, zone("America/New_York"));
     }
 
     #[test]
@@ -988,11 +982,11 @@ mod tests {
     #[test]
     fn an_offset_is_found_in_each_form_people_write_it() {
         for (query, tz) in [
-            ("utc-5", Tz::America__New_York),
-            ("gmt-05:00", Tz::America__New_York),
-            ("-0500", Tz::America__New_York),
-            ("utc+5:30", Tz::Asia__Kolkata),
-            ("+0530", Tz::Asia__Kolkata),
+            ("utc-5", zone("America/New_York")),
+            ("gmt-05:00", zone("America/New_York")),
+            ("-0500", zone("America/New_York")),
+            ("utc+5:30", zone("Asia/Kolkata")),
+            ("+0530", zone("Asia/Kolkata")),
         ] {
             let results = midwinter_results(query);
 
@@ -1013,7 +1007,10 @@ mod tests {
     fn utc_beside_a_city_still_finds_the_city() {
         let results = midwinter_results("utc tokyo");
 
-        assert_eq!(results.first().map(|(tz, ..)| *tz), Some(Tz::Asia__Tokyo));
+        assert_eq!(
+            results.first().map(|(tz, ..)| *tz),
+            Some(zone("Asia/Tokyo"))
+        );
     }
 
     /// A favourite wins a tie, and only a tie.

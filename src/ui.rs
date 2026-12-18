@@ -28,9 +28,7 @@
 //! the height allows. The add-city picker renders as a centered
 //! modal over the wall while search mode is active.
 
-use chrono::offset::Offset;
-use chrono::{DateTime, TimeDelta, Timelike, Utc};
-use chrono_tz::Tz;
+use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 
 use ratatui::{
     Frame,
@@ -59,17 +57,18 @@ use crate::timezone::{
     Coordinates, TimezoneEntry, daylight_margin, daylight_margins, format_utc_offset,
     is_daytime_at, is_daytime_at_coordinates, sun_times,
 };
+use crate::zone::{Zone, seconds_since_midnight};
 
 /// Top-level render entry point. Splits the frame into the title bar,
 /// the hero clock, the wall and the status bar.
 pub fn draw(frame: &mut Frame, app: &mut App) {
-    draw_at(frame, app, Utc::now());
+    draw_at(frame, app, Timestamp::now());
 }
 
 /// Draws the frame as it looks at `now`. Every child draw takes this one
 /// instant, so every part of the UI agrees on "now", and a test can pick
 /// the instant.
-fn draw_at(frame: &mut Frame, app: &mut App, now: DateTime<Utc>) {
+fn draw_at(frame: &mut Frame, app: &mut App, now: Timestamp) {
     let tc = app.theme.colors();
 
     let (hero, hero_height) = hero_variant(frame.area());
@@ -308,15 +307,15 @@ const SECOND: Duration = Duration::from_secs(1);
 
 /// How far `now` is into its second. A leap second counts as the end of
 /// the second before it.
-fn into_second(now: &DateTime<Utc>) -> Duration {
-    Duration::from_nanos(u64::from(now.timestamp_subsec_nanos()))
+fn into_second(now: &Timestamp) -> Duration {
+    Duration::from_nanos(u64::from(now.subsec_nanosecond().unsigned_abs()))
         .min(SECOND - Duration::from_nanos(1))
 }
 
 /// How long the loop can wait at `now` before the main clock looks
 /// different. The frames land on wall-clock second boundaries, so the
 /// clock changes when the second does.
-pub fn until_next_frame(now: DateTime<Utc>, animated: bool) -> Duration {
+pub fn until_next_frame(now: Timestamp, animated: bool) -> Duration {
     let into = into_second(&now);
     if animated {
         for moving in [
@@ -357,11 +356,8 @@ fn ease_out(t: f64) -> f64 {
     1.0 - (1.0 - t).powi(3)
 }
 
-fn clock_colour(app: &App, utc_now: &DateTime<Utc>, tc: &ThemeColors) -> Color {
-    if is_daytime_at(
-        app.main_clock_place(),
-        &utc_now.with_timezone(&app.selection.tz),
-    ) {
+fn clock_colour(app: &App, utc_now: &Timestamp, tc: &ThemeColors) -> Color {
+    if is_daytime_at(app.main_clock_place(), &app.selection.tz.at(utc_now)) {
         tc.accent
     } else {
         tc.accent_secondary
@@ -379,17 +375,17 @@ fn clock_colour(app: &App, utc_now: &DateTime<Utc>, tc: &ThemeColors) -> Color {
 fn draw_hero_clock(
     frame: &mut Frame,
     app: &App,
-    utc_now: &DateTime<Utc>,
+    utc_now: &Timestamp,
     area: Rect,
     variant: HeroVariant,
     tc: &ThemeColors,
 ) {
-    let now = utc_now.with_timezone(&app.selection.tz);
+    let now = app.selection.tz.at(utc_now);
     let clock_color = clock_colour(app, utc_now, tc);
 
-    let time_str = now.format("%H:%M:%S").to_string();
-    let date_str = now.format("%A, %B %d, %Y").to_string();
-    let offset_secs = now.offset().fix().local_minus_utc();
+    let time_str = now.strftime("%H:%M:%S").to_string();
+    let date_str = now.strftime("%A, %B %d, %Y").to_string();
+    let offset_secs = now.offset().seconds();
     let meta = format!(
         "{} \u{b7} {} \u{b7} {}",
         app.selection.city_name,
@@ -434,7 +430,9 @@ fn draw_hero_clock(
 
     let into = into_second(utc_now);
     let (before, progress) = if app.clock_animation && into < ROLL {
-        let before = (now - TimeDelta::seconds(1)).format("%H:%M:%S").to_string();
+        let before = (&now - SignedDuration::from_secs(1))
+            .strftime("%H:%M:%S")
+            .to_string();
         (before, ease_out(into.div_duration_f64(ROLL)))
     } else {
         (time_str.clone(), 0.0)
@@ -496,13 +494,7 @@ const STRIP_HOURS: u16 = 24;
 /// Columns share the width remainder so the grid reaches the right
 /// edge, panels grow toward [`PANEL_MAX_HEIGHT`] when the rows fit,
 /// and a grid that fits entirely centers itself vertically.
-fn draw_wall(
-    frame: &mut Frame,
-    app: &mut App,
-    utc_now: &DateTime<Utc>,
-    area: Rect,
-    tc: &ThemeColors,
-) {
+fn draw_wall(frame: &mut Frame, app: &mut App, utc_now: &Timestamp, area: Rect, tc: &ThemeColors) {
     // One cell of left margin lines the wall up with the hero text,
     // and each grid cell keeps one gutter column so panel frames do
     // not weld into a single rule.
@@ -577,11 +569,8 @@ fn draw_wall(
 /// Fills `band` with the ambient sky for the main clock's daylight, in
 /// the subtle colour, with a twinkling star at its peak in the text
 /// colour.
-fn draw_sky(frame: &mut Frame, app: &App, utc_now: &DateTime<Utc>, band: Rect, tc: &ThemeColors) {
-    let is_day = is_daytime_at(
-        app.main_clock_place(),
-        &utc_now.with_timezone(&app.selection.tz),
-    );
+fn draw_sky(frame: &mut Frame, app: &App, utc_now: &Timestamp, band: Rect, tc: &ThemeColors) {
+    let is_day = is_daytime_at(app.main_clock_place(), &app.selection.tz.at(utc_now));
     let colours = sky::SkyColours {
         dim: tc.subtle,
         middle: octant::mix(tc.subtle, tc.fg, 0.5),
@@ -590,14 +579,14 @@ fn draw_sky(frame: &mut Frame, app: &App, utc_now: &DateTime<Utc>, band: Rect, t
         shade: tc.muted,
     };
     let mut sky = octant::Canvas::new(band.width, band.height);
-    sky::paint(&mut sky, utc_now.timestamp(), is_day, &colours);
+    sky::paint(&mut sky, utc_now.as_second(), is_day, &colours);
     sky.render(band, frame.buffer_mut());
 }
 
 fn draw_favorite_panel(
     frame: &mut Frame,
     app: &App,
-    utc_now: &DateTime<Utc>,
+    utc_now: &Timestamp,
     panel_pos: usize,
     rect: Rect,
     tc: &ThemeColors,
@@ -609,7 +598,7 @@ fn draw_favorite_panel(
         return;
     };
     let selected = panel_pos == app.selected_panel;
-    let local = utc_now.with_timezone(&entry.tz);
+    let local = entry.tz.at(utc_now);
 
     let border_color = if selected { tc.accent } else { tc.border };
     let title_style = if selected {
@@ -631,12 +620,8 @@ fn draw_favorite_panel(
     frame.render_widget(block, rect);
 
     let time_style = local_time_style(entry, &local, tc);
-    let hero_offset = utc_now
-        .with_timezone(&app.selection.tz)
-        .offset()
-        .fix()
-        .local_minus_utc();
-    let offset_secs = local.offset().fix().local_minus_utc();
+    let hero_offset = app.selection.tz.at(utc_now).offset().seconds();
+    let offset_secs = local.offset().seconds();
     let diff: Cow<'static, str> = if entry.tz == app.selection.tz {
         Cow::Borrowed("---")
     } else {
@@ -645,13 +630,13 @@ fn draw_favorite_panel(
     let offset_style = Style::default().fg(tc.info).add_modifier(Modifier::BOLD);
     let mut body = vec![
         Line::from(Span::styled(
-            local.format("%H:%M:%S").to_string(),
+            local.strftime("%H:%M:%S").to_string(),
             time_style,
         )),
         Line::from(vec![
             Span::styled(diff, offset_style),
             Span::styled(
-                local.format(" \u{00b7} %a %d %b").to_string(),
+                local.strftime(" \u{00b7} %a %d %b").to_string(),
                 Style::default().fg(tc.fg),
             ),
         ]),
@@ -738,19 +723,21 @@ fn light_of(margin: f64) -> f32 {
 fn paint_day_strip(
     canvas: &mut octant::Canvas,
     place: Option<Coordinates>,
-    tz: Tz,
-    hero_tz: Tz,
-    utc_now: &DateTime<Utc>,
+    tz: Zone,
+    hero_tz: Zone,
+    utc_now: &Timestamp,
     tc: &ThemeColors,
 ) {
-    let hero_now = utc_now.with_timezone(&hero_tz);
+    let hero_now = hero_tz.at(utc_now);
     let hero_midnight =
-        *utc_now - TimeDelta::seconds(i64::from(hero_now.num_seconds_from_midnight()));
+        *utc_now - SignedDuration::from_secs(i64::from(seconds_since_midnight(&hero_now)));
     let columns = usize::from(STRIP_HOURS) * octant::CELL_WIDTH;
     let minutes_per_column = 24 * 60 / columns as i64;
     for column in 0..columns {
         let middle = hero_midnight
-            + TimeDelta::minutes(column as i64 * minutes_per_column + minutes_per_column / 2);
+            + SignedDuration::from_mins(
+                column as i64 * minutes_per_column + minutes_per_column / 2,
+            );
         let Some(place) = place else {
             if column % octant::CELL_WIDTH == 0 {
                 canvas.set(column, octant::CELL_HEIGHT / 2, tc.fg);
@@ -758,13 +745,13 @@ fn paint_day_strip(
             }
             continue;
         };
-        let margin = daylight_margin(place, &middle.with_timezone(&tz));
+        let margin = daylight_margin(place, &tz.at(&middle));
         let colour = octant::mix(tc.muted, tc.good, light_of(margin));
         for y in 0..octant::CELL_HEIGHT {
             canvas.set(column, y, colour);
         }
     }
-    let now = (i64::from(hero_now.num_seconds_from_midnight()) / 60 / minutes_per_column) as usize;
+    let now = (i64::from(seconds_since_midnight(&hero_now)) / 60 / minutes_per_column) as usize;
     for y in 0..octant::CELL_HEIGHT {
         canvas.set(now, y, tc.star);
     }
@@ -773,7 +760,7 @@ fn paint_day_strip(
 /// Bold, in the day colour while the sun is up there, and otherwise in
 /// the text colour. A city at night and a fixed offset, which has no
 /// daylight, share the text colour.
-fn local_time_style(entry: &TimezoneEntry, local: &DateTime<Tz>, tc: &ThemeColors) -> Style {
+fn local_time_style(entry: &TimezoneEntry, local: &ZonedDateTime, tc: &ThemeColors) -> Style {
     let colour = match entry.coordinates {
         Some(place) if is_daytime_at_coordinates(place, local) => tc.good,
         _ => tc.fg,
@@ -803,13 +790,7 @@ const MAIN_CLOCK_RING: &str = "\u{25cb}";
 ///
 /// The legend is the strip `h` and `l` walk, so the wall reports one
 /// column per favourite and `j`/`k` stay put.
-fn draw_map(
-    frame: &mut Frame,
-    app: &mut App,
-    utc_now: &DateTime<Utc>,
-    area: Rect,
-    tc: &ThemeColors,
-) {
+fn draw_map(frame: &mut Frame, app: &mut App, utc_now: &Timestamp, area: Rect, tc: &ThemeColors) {
     app.set_wall_columns(app.favorites.len());
     let legend = map_legend(app, utc_now, area.width.saturating_sub(2), tc);
     let legend_rows = u16::try_from(legend.len()).unwrap_or(u16::MAX);
@@ -906,14 +887,14 @@ fn draw_map(
 /// The light comes from [`daylight_margins`] on the UTC clock, the same
 /// sun model the panels and day strips use, so a city's land and its
 /// panel always agree on whether it is night.
-fn paint_map(area: Rect, buf: &mut Buffer, utc_now: &DateTime<Utc>, tc: &ThemeColors) {
+fn paint_map(area: Rect, buf: &mut Buffer, utc_now: &Timestamp, tc: &ThemeColors) {
     let width = usize::from(area.width) * octant::CELL_WIDTH;
     let height = usize::from(area.height) * octant::CELL_HEIGHT;
     let m = map_colours(tc);
     let layers = map_layers(width, height);
     let latitudes: Vec<f64> = (0..height).map(|y| map_latitude(height, y)).collect();
     let longitudes: Vec<f64> = (0..width).map(|x| map_longitude(width, x)).collect();
-    let margins = daylight_margins(&latitudes, &longitudes, &utc_now.with_timezone(&Tz::UTC));
+    let margins = daylight_margins(&latitudes, &longitudes, &Zone::utc().at(utc_now));
     for row in 0..area.height {
         for column in 0..area.width {
             let left = usize::from(column) * octant::CELL_WIDTH;
@@ -1195,12 +1176,7 @@ fn map_dot_cell(map_area: Rect, longitude: f64, latitude: f64) -> (u16, u16) {
 /// Every favourite as `City HH:MM`, wrapped onto as many lines as
 /// `width` needs, so none falls off the edge. The selected city carries
 /// the marker colour.
-fn map_legend(
-    app: &App,
-    utc_now: &DateTime<Utc>,
-    width: u16,
-    tc: &ThemeColors,
-) -> Vec<Line<'static>> {
+fn map_legend(app: &App, utc_now: &Timestamp, width: u16, tc: &ThemeColors) -> Vec<Line<'static>> {
     const SEPARATOR: &str = " \u{b7} ";
     let mut lines: Vec<Vec<Span<'static>>> = Vec::new();
     let mut used = 0;
@@ -1208,8 +1184,8 @@ fn map_legend(
         let Some(entry) = app.favorites.at(pos).and_then(|idx| app.catalogue.get(idx)) else {
             continue;
         };
-        let local = utc_now.with_timezone(&entry.tz);
-        let time = local.format("%H:%M").to_string();
+        let local = entry.tz.at(utc_now);
+        let time = local.strftime("%H:%M").to_string();
         let item_width = entry.city.width() + 1 + time.width();
         if lines.is_empty() || used + SEPARATOR.width() + item_width > usize::from(width) {
             lines.push(Vec::new());
@@ -1244,7 +1220,7 @@ const PICKER_HEIGHT: u16 = 16;
 fn draw_picker(
     frame: &mut Frame,
     app: &mut App,
-    utc_now: &DateTime<Utc>,
+    utc_now: &Timestamp,
     area: Rect,
     tc: &ThemeColors,
 ) {
@@ -1347,7 +1323,7 @@ fn draw_picker(
 /// city's current time against the right edge.
 fn picker_row<'a>(
     app: &App,
-    utc_now: &DateTime<Utc>,
+    utc_now: &Timestamp,
     n: usize,
     idx: usize,
     display_name: &'static str,
@@ -1358,8 +1334,8 @@ fn picker_row<'a>(
         return Line::from("");
     };
     let selected = n == app.selected_row;
-    let local = utc_now.with_timezone(&entry.tz);
-    let time = local.format("%H:%M").to_string();
+    let local = entry.tz.at(utc_now);
+    let time = local.strftime("%H:%M").to_string();
 
     let mut label = display_name.to_string();
     if !entry.admin1.is_empty() {
@@ -1495,7 +1471,7 @@ fn format_diff(offset_secs: i32, selected_offset_secs: i32) -> Cow<'static, str>
 
 /// One line naming the panel's sun window, with the polar cases
 /// spelled out instead of the degenerate clock times they produce.
-fn sun_line(place: Coordinates, local: &DateTime<Tz>, tc: &ThemeColors) -> Line<'static> {
+fn sun_line(place: Coordinates, local: &ZonedDateTime, tc: &ThemeColors) -> Line<'static> {
     let (sunrise, sunset) = sun_times(place, local);
     let text: Cow<'static, str> = if sunset - sunrise >= 24.0 {
         Cow::Borrowed("sun up all day")
@@ -1553,16 +1529,17 @@ mod tests {
     use super::*;
     use crate::config;
     use crate::theme::Theme;
+    use crate::zone::testing::instant;
 
     fn render_buffer(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
-        render_buffer_at(app, width, height, Utc::now())
+        render_buffer_at(app, width, height, Timestamp::now())
     }
 
     fn render_buffer_at(
         app: &mut App,
         width: u16,
         height: u16,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ratatui::buffer::Buffer {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| draw_at(frame, app, now)).unwrap();
@@ -1652,9 +1629,7 @@ mod tests {
     #[test]
     fn no_letter_or_digit_is_drawn_in_the_muted_colour() {
         type Screen = (&'static str, fn() -> App);
-        let now = DateTime::parse_from_rfc3339("2026-12-17T10:57:44Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = "2026-12-17T10:57:44Z".parse::<Timestamp>().unwrap();
         let screens: [Screen; 6] = [
             ("empty wall", test_app),
             ("wall", || wall_app(&["tokyo", "london", "new york"])),
@@ -1729,9 +1704,7 @@ mod tests {
     fn a_panel_draws_its_offsets_in_bold() {
         // Given:
         let mut app = wall_app(&["tokyo", "london"]);
-        let now = DateTime::parse_from_rfc3339("2026-12-17T10:57:44Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = "2026-12-17T10:57:44Z".parse::<Timestamp>().unwrap();
 
         // When:
         let buffer = render_buffer_at(&mut app, 160, 46, now);
@@ -2111,9 +2084,8 @@ mod tests {
     }
 
     /// 12:34:57 UTC, `millis` into the second.
-    fn into_twelve_thirty_four_fifty_seven(millis: i64) -> DateTime<Utc> {
-        use chrono::TimeZone;
-        Utc.with_ymd_and_hms(2026, 6, 21, 12, 34, 57).unwrap() + TimeDelta::milliseconds(millis)
+    fn into_twelve_thirty_four_fifty_seven(millis: i64) -> Timestamp {
+        instant(2026, 6, 21, 12, 34, 57) + SignedDuration::from_millis(millis)
     }
 
     /// The symbols of the whole frame, one string per row.
@@ -2465,9 +2437,8 @@ mod tests {
         strips
     }
 
-    fn midsummer_noon_utc() -> DateTime<Utc> {
-        use chrono::TimeZone;
-        Utc.with_ymd_and_hms(2026, 6, 21, 12, 0, 0).unwrap()
+    fn midsummer_noon_utc() -> Timestamp {
+        instant(2026, 6, 21, 12, 0, 0)
     }
 
     /// Each panel shows its city's daylight on the main clock's hours.
@@ -2702,7 +2673,7 @@ mod tests {
     }
 
     /// A map of `columns` by `rows` cells painted at `utc_now`.
-    fn painted_map(utc_now: DateTime<Utc>, columns: u16, rows: u16) -> ratatui::buffer::Buffer {
+    fn painted_map(utc_now: Timestamp, columns: u16, rows: u16) -> ratatui::buffer::Buffer {
         let mut buffer = ratatui::buffer::Buffer::empty(Rect::new(0, 0, columns, rows));
         paint_map(
             buffer.area,
@@ -2807,7 +2778,7 @@ mod tests {
 
     /// The places of the night stipple on a map of `columns` by `rows`
     /// cells painted at `utc_now`.
-    fn stipple_places(utc_now: DateTime<Utc>, columns: u16, rows: u16) -> Vec<Coordinates> {
+    fn stipple_places(utc_now: Timestamp, columns: u16, rows: u16) -> Vec<Coordinates> {
         let tc = test_app().theme.colors();
         let map = painted_map(utc_now, columns, rows);
         let (width, height) = map_pixels(&map);
@@ -2835,8 +2806,7 @@ mod tests {
     #[test]
     fn the_night_side_at_an_equinox_noon_is_around_the_date_line() {
         // Given:
-        use chrono::TimeZone;
-        let equinox_noon = Utc.with_ymd_and_hms(2026, 3, 20, 12, 0, 0).unwrap();
+        let equinox_noon = instant(2026, 3, 20, 12, 0, 0);
 
         // When:
         let night = stipple_places(equinox_noon, 60, 12);
@@ -2864,8 +2834,7 @@ mod tests {
     #[test]
     fn the_arctic_has_no_night_at_midsummer_midnight() {
         // Given:
-        use chrono::TimeZone;
-        let midsummer_midnight = Utc.with_ymd_and_hms(2026, 6, 21, 0, 0, 0).unwrap();
+        let midsummer_midnight = instant(2026, 6, 21, 0, 0, 0);
 
         // When:
         let night = stipple_places(midsummer_midnight, 60, 12);
@@ -3331,7 +3300,7 @@ mod tests {
             &mut app,
             100,
             48,
-            noon + TimeDelta::seconds(4),
+            noon + SignedDuration::from_secs(4),
         ));
 
         // Then:
@@ -3375,7 +3344,7 @@ mod tests {
                 &mut app,
                 100,
                 48,
-                night + TimeDelta::seconds(seconds),
+                night + SignedDuration::from_secs(seconds),
             ))
         };
         let (first, second, third) = (at(0), at(1), at(2));
@@ -3533,7 +3502,7 @@ mod tests {
         let middle = octant::mix(tc.subtle, tc.fg, 0.5);
 
         // When:
-        let cells: Vec<_> = [night, night + TimeDelta::seconds(1)]
+        let cells: Vec<_> = [night, night + SignedDuration::from_secs(1)]
             .into_iter()
             .flat_map(|now| sky_cells(&render_buffer_at(&mut app, 100, 48, now)))
             .collect();
@@ -3570,7 +3539,7 @@ mod tests {
         let night = midsummer_noon_utc();
 
         // When:
-        let cells: Vec<_> = [night, night + TimeDelta::seconds(1)]
+        let cells: Vec<_> = [night, night + SignedDuration::from_secs(1)]
             .into_iter()
             .flat_map(|now| sky_cells(&render_buffer_at(&mut app, 100, 48, now)))
             .collect();
